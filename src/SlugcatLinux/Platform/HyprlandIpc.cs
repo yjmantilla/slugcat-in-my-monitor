@@ -17,6 +17,10 @@ namespace SlugcatLinux.Platform
 
         internal static bool Available => SocketPath != null;
 
+        /// <summary>Hyprland's event socket (socket2), next to the request socket.</summary>
+        internal static string EventSocketPath =>
+            SocketPath == null ? null : Path.Combine(Path.GetDirectoryName(SocketPath), ".socket2.sock");
+
         private static string ResolveSocketPath()
         {
             string signature = Environment.GetEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");

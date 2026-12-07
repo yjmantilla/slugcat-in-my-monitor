@@ -32,6 +32,9 @@ namespace SlugcatLinux
         private readonly Dictionary<int, OutputState> outputs = new Dictionary<int, OutputState>();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private volatile bool stopRequested;
+        private HyprlandEvents events;
+        private long lastLayoutStamp;
+        private double refreshBurstUntil;
         private long renderTicks, renderFrames;
 
         private readonly double framesPerSecond;
@@ -56,13 +59,14 @@ namespace SlugcatLinux
             }
             using (overlay)
             {
-                // Stage 2 walks the bottom of the screens only; stage 3 turns windows into terrain.
+                // With terrain off the pet only walks the bottom of the screens.
                 WindowEnumerator.Enabled = terrain;
                 GameLoop loop = new GameLoop(IntPtr.Zero, installation, id, 0, null);
                 Console.WriteLine("Assets: " + loop.AssetStatus);
                 OverlayRunner runner = new OverlayRunner(overlay, loop, framesPerSecond, showStats);
                 Console.CancelKeyPress += (s, e) => { e.Cancel = true; runner.stopRequested = true; };
-                return runner.Loop();
+                using (runner.events = terrain ? HyprlandEvents.Start() : null)
+                    return runner.Loop();
             }
         }
 
@@ -88,6 +92,7 @@ namespace SlugcatLinux
                 if (now < nextTick) continue;
                 nextTick = Math.Max(nextTick + tick, now);
 
+                if (events != null) TrackWindows(now);
                 loop.Advance(IntPtr.Zero);
                 SlugcatPose pose = null;
                 foreach (OutputState output in outputs.Values)
@@ -97,6 +102,45 @@ namespace SlugcatLinux
                 }
             }
             return 0;
+        }
+
+        // GameLoop already re-reads all windows every SimulationConstants.WindowRefreshSeconds
+        // (0.25 s). On top of that:
+        // - any layout event (open/close/move/workspace/floating/fullscreen) triggers refreshes for
+        //   the next half second, which also covers workspace-switch and window animations;
+        // - Hyprland sends no events while a floating window is dragged or resized, so the focused
+        //   window is polled every tick while it is floating and its moves are applied as live
+        //   translations, which carry the pet along (the Windows build does this from WinEvents).
+        private void TrackWindows(double now)
+        {
+            long stamp = events.LayoutStamp;
+            if (stamp != lastLayoutStamp)
+            {
+                lastLayoutStamp = stamp;
+                refreshBurstUntil = now + 0.5;
+            }
+            bool needsRefresh = now < refreshBurstUntil;
+
+            IntPtr active = events.ActiveWindow;
+            if (active != IntPtr.Zero)
+            {
+                using (System.Text.Json.JsonDocument doc = HyprlandIpc.RequestJson("activewindow"))
+                {
+                    if (doc != null && doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("address", out System.Text.Json.JsonElement address) &&
+                        WindowEnumerator.ParseAddress(address.GetString()) == active &&
+                        WindowEnumerator.Bool(doc.RootElement, "floating"))
+                    {
+                        Rectangle bounds = WindowEnumerator.ReadBounds(doc.RootElement);
+                        loop.World.BeginLiveWindowTranslationBatch();
+                        if (loop.World.ApplyLiveWindowTranslation(active, bounds) ==
+                            RainWorldDesktopPet.Physics.LiveWindowTranslationResult.RequiresFullRefresh)
+                            needsRefresh = true;
+                    }
+                }
+            }
+            // RequestRefresh ignores calls while one is already in flight.
+            if (needsRefresh) loop.World.RequestRefresh(IntPtr.Zero);
         }
 
         private void RefreshOutputs()

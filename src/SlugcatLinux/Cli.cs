@@ -16,7 +16,7 @@ namespace SlugcatLinux
         internal static int Run(string[] args)
         {
             string still = null, slugcatName = "white", gamePath = null;
-            bool terrain = false, stats = false;
+            bool terrain = true, stats = false;
             double fps = 30.0;
             double seconds = 3.0;
             for (int i = 0; i < args.Length; i++)
@@ -27,11 +27,12 @@ namespace SlugcatLinux
                     case "--slugcat": slugcatName = Next(args, ref i); break;
                     case "--seconds": seconds = double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture); break;
                     case "--game": gamePath = Next(args, ref i); break;
-                    case "--terrain": terrain = true; break;
+                    case "--no-terrain": terrain = false; break;
                     case "--fps": fps = Math.Clamp(double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture), 10.0, 240.0); break;
                     case "--stats": stats = true; break;
+                    case "--list-windows": return ListWindows();
                     default:
-                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--terrain] [--fps 30] [--stats] [--render-still out.png [--seconds 3]]");
+                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--fps 30] [--stats] [--list-windows] [--render-still out.png [--seconds 3]]");
                         return 2;
                 }
             }
@@ -50,6 +51,17 @@ namespace SlugcatLinux
                 return 2;
             }
             return OverlayRunner.Run(installation, overlayId, terrain, fps, stats);
+        }
+
+        // What the pet treats as terrain right now: monitors (work areas) and visible windows, top-most first.
+        private static int ListWindows()
+        {
+            foreach (MonitorInfo m in MonitorManager.GetMonitors())
+                Console.WriteLine("monitor " + m.Name + " bounds " + m.Bounds + " work " + m.WorkArea);
+            WindowEnumerator enumerator = new WindowEnumerator();
+            foreach (DesktopWindowSnapshot w in enumerator.Enumerate(IntPtr.Zero))
+                Console.WriteLine("window 0x" + w.Handle.ToInt64().ToString("x") + " " + w.Bounds + " " + w.ClassName + " | " + w.Title);
+            return enumerator.LastEnumerationSucceeded ? 0 : 1;
         }
 
         private static string Next(string[] args, ref int i)
