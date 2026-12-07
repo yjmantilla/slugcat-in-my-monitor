@@ -6,6 +6,7 @@ using RainWorldDesktopPet.AI;
 using RainWorldDesktopPet.Core;
 using RainWorldDesktopPet.Desktop;
 using RainWorldDesktopPet.Graphics;
+using RainWorldDesktopPet.Physics;
 using RainWorldDesktopPet.RainWorld;
 using RainWorldDesktopPet.UI;
 using SlugcatLinux.Platform;
@@ -60,6 +61,10 @@ namespace SlugcatLinux
         private SlugcatLinux.Creatures.Lizard lizard;
         private SlugcatLinux.Creatures.LizardRenderer lizardRenderer;
         private double lastLizardTime;
+        // --edges-debug: draw the detected floors.
+        private SlugcatLinux.Terrain.WindowEdgeTerrain debugEdges;
+        private List<Rectangle> debugFloors = new List<Rectangle>();
+        private double nextDebugFloors;
 
         private OverlayRunner(WaylandOverlay overlay, GameLoop loop, double framesPerSecond, bool showStats)
         {
@@ -70,7 +75,7 @@ namespace SlugcatLinux
         }
 
         internal static int Run(RainWorldInstallation installation, RainWorldDesktopPet.Creature.SlugcatId id, bool terrain,
-            double framesPerSecond, bool showStats, SlugcatLinux.Creatures.LizardBreed lizardBreed)
+            double framesPerSecond, bool showStats, SlugcatLinux.Creatures.LizardBreed lizardBreed, bool edges, bool edgesDebug)
         {
             WaylandOverlay overlay = WaylandOverlay.Open("slugcat");
             if (overlay == null)
@@ -89,6 +94,14 @@ namespace SlugcatLinux
                 // Exact pointer from Wayland while it is over the overlay, Hyprland IPC otherwise.
                 MouseTracker.CursorSource = () => runner.pointerInside ? runner.pointerDesktop : MouseTracker.QueryHyprland();
                 Console.CancelKeyPress += (s, e) => { e.Cancel = true; runner.stopRequested = true; };
+                // Experimental floors inside windows (issue #2).
+                SlugcatLinux.Terrain.WindowEdgeTerrain edgeTerrain = terrain && edges
+                    ? SlugcatLinux.Terrain.WindowEdgeTerrain.Start(showStats) : null;
+                if (terrain && edges)
+                    Console.WriteLine(edgeTerrain != null ? "Edge terrain: on (floors inside windows)."
+                        : "Edge terrain: unavailable (needs Hyprland window export).");
+                if (edgeTerrain != null) DesktopCollisionWorld.InnerFloorProvider = edgeTerrain.FloorsFor;
+                if (edgesDebug) runner.debugEdges = edgeTerrain;
                 try
                 {
                     using (runner.events = terrain ? HyprlandEvents.Start() : null)
@@ -96,6 +109,8 @@ namespace SlugcatLinux
                 }
                 finally
                 {
+                    DesktopCollisionWorld.InnerFloorProvider = null;
+                    if (edgeTerrain != null) edgeTerrain.Dispose();
                     if (runner.lizardRenderer != null) runner.lizardRenderer.Dispose();
                 }
             }
@@ -149,6 +164,11 @@ namespace SlugcatLinux
                 nextTick = Math.Max(nextTick + tick, now);
 
                 if (events != null) TrackWindows(now);
+                if (debugEdges != null && now >= nextDebugFloors)
+                {
+                    debugFloors = debugEdges.AllFloors();
+                    nextDebugFloors = now + 0.5;
+                }
                 loop.Advance(IntPtr.Zero);
                 if (lizard != null)
                 {
@@ -387,6 +407,9 @@ namespace SlugcatLinux
             RectangleF content = pose.GraphicsBounds;
             content.Inflate(BoundsPadding, BoundsPadding);
             if (commandMenu.IsVisible) content = RectangleF.Union(content, commandMenu.GetRenderBounds());
+            foreach (Rectangle floor in debugFloors)
+                if (floor.IntersectsWith(monitorBounds))
+                    content = RectangleF.Union(content, RectangleF.FromLTRB(floor.Left, floor.Top - 2, floor.Right, floor.Bottom + 2));
             if (lizard != null)
             {
                 RectangleF lizardBounds = lizard.DesktopBounds();
@@ -422,6 +445,11 @@ namespace SlugcatLinux
                     g.ClipDevice(device);
                     g.SetBaseTransform(scale);
                     long t0 = Stopwatch.GetTimestamp();
+                    if (debugFloors.Count > 0)
+                        using (Pen pen = new Pen(Color.FromArgb(220, 255, 60, 60), 2f))
+                            foreach (Rectangle floor in debugFloors)
+                                g.DrawLine(pen, floor.Left - monitorBounds.X, floor.Top - monitorBounds.Y,
+                                    floor.Right - monitorBounds.X, floor.Top - monitorBounds.Y);
                     // The lizard walks behind the slugcat.
                     if (lizard != null) lizardRenderer.Render(g, lizard, monitorBounds.Location);
                     loop.Renderer.Render(g, pose, new RenderSpace(monitorBounds), false, loop.World,

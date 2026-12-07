@@ -137,7 +137,7 @@ namespace RainWorldDesktopPet.Physics
             for (int i = 0; i < snapshotSurfaces.Count; i++)
             {
                 DesktopSurface surface = snapshotSurfaces[i];
-                if (surface.Id != id ||
+                if (WindowIdOf(surface.Id) != id ||
                     (surface.Kind != DesktopSurfaceKind.WindowTop &&
                      surface.Kind != DesktopSurfaceKind.WindowLeftWall &&
                      surface.Kind != DesktopSurfaceKind.WindowRightWall))
@@ -325,6 +325,9 @@ namespace RainWorldDesktopPet.Physics
                 AddVisibleVerticalSurfaces(id, DesktopSurfaceKind.WindowRightWall, window.CurrentBounds,
                     window.CurrentBounds.Right - 1, window.Label, rightDelta, higherZBounds,
                     window.PreviousBounds, window.CurrentBounds, window.MissingRefreshes);
+#if LINUX_PORT
+                AddInnerFloors(window, topDelta, higherZBounds);
+#endif
                 higherZBounds.Add(window.CurrentBounds);
             }
             currentSnapshot = new DesktopCollisionSnapshot(++snapshotVersion, surfaces, monitors);
@@ -393,6 +396,48 @@ namespace RainWorldDesktopPet.Physics
             Rectangle bounds = topology[0].Bounds;
             for (int i = 1; i < topology.Count; i++) bounds = Rectangle.Union(bounds, topology[i].Bounds);
             return bounds;
+        }
+
+#if LINUX_PORT
+        /// <summary>
+        /// Extra floors inside a window (toolbar bottoms, panel borders, ...) in desktop
+        /// coordinates, for the window with this id and current bounds; null for none. Set by
+        /// the Linux port's edge detector.
+        /// </summary>
+        internal static Func<long, Rectangle, IList<Rectangle>> InnerFloorProvider;
+
+        // Inner floors are WindowTop surfaces of their window: they ride along with it. Each
+        // gets its own id, the window id with the floor's window-relative y in the high bits,
+        // so it stays the same surface across refreshes.
+        private void AddInnerFloors(CachedWindow window, Vec2 topDelta, IList<Rectangle> occluders)
+        {
+            Func<long, Rectangle, IList<Rectangle>> provider = InnerFloorProvider;
+            if (provider == null || !window.ObservedThisRefresh) return;
+            IList<Rectangle> floors = provider(window.Id, window.CurrentBounds);
+            if (floors == null) return;
+            for (int i = 0; i < floors.Count; i++)
+            {
+                Rectangle floor = floors[i];
+                int localY = floor.Top - window.CurrentBounds.Top;
+                if (localY <= 0 || localY >= 0x7FFF) continue;
+                long id = window.Id | ((long)localY << InnerSurfaceIdShift);
+                AddVisibleHorizontalSurfaces(id, DesktopSurfaceKind.WindowTop, floor, floor.Top,
+                    window.Label, topDelta, occluders, window.PreviousBounds, window.CurrentBounds,
+                    window.MissingRefreshes);
+            }
+        }
+#endif
+
+        private const int InnerSurfaceIdShift = 48;
+
+        // Window ids are addresses below 2^48; inner surfaces carry extra bits above that.
+        internal static long WindowIdOf(long surfaceId)
+        {
+#if LINUX_PORT
+            return surfaceId & ((1L << InnerSurfaceIdShift) - 1);
+#else
+            return surfaceId;
+#endif
         }
 
         private void AddVisibleHorizontalSurfaces(long id, DesktopSurfaceKind kind, Rectangle bounds,
@@ -502,6 +547,7 @@ namespace RainWorldDesktopPet.Physics
         public Vec2 GetSurfaceMovement(long surfaceId, DesktopSurfaceKind kind)
         {
             Vec2 value;
+            surfaceId = WindowIdOf(surfaceId);
             if (kind == DesktopSurfaceKind.WindowLeftWall)
                 return latestLeftWallDeltas.TryGetValue(surfaceId, out value) ? value : Vec2.Zero;
             if (kind == DesktopSurfaceKind.WindowRightWall)

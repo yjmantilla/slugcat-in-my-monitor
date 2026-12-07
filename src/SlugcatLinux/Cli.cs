@@ -8,6 +8,7 @@ using RainWorldDesktopPet.Creature;
 using RainWorldDesktopPet.Desktop;
 using RainWorldDesktopPet.Graphics;
 using RainWorldDesktopPet.RainWorld;
+using SlugcatLinux.Platform;
 
 namespace SlugcatLinux
 {
@@ -16,7 +17,7 @@ namespace SlugcatLinux
         internal static int Run(string[] args)
         {
             string still = null, slugcatName = "white", gamePath = null;
-            bool terrain = true, stats = false;
+            bool terrain = true, stats = false, edges = false, edgesDebug = false;
             string lizardName = "green";
             double fps = 30.0;
             double seconds = 3.0;
@@ -32,12 +33,16 @@ namespace SlugcatLinux
                     case "--lizard": lizardName = Next(args, ref i); break;
                     case "--fps": fps = Math.Clamp(double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture), 10.0, 240.0); break;
                     case "--stats": stats = true; break;
+                    case "--edges": edges = true; break;
+                    case "--edges-debug": edges = edgesDebug = true; break;
                     case "--list-windows": return ListWindows();
                     case "--list-sprites": return ListSprites(i + 1 < args.Length ? args[i + 1] : "", gamePath);
                     case "--sprite-sheet": return SpriteSheet(Next(args, ref i), Next(args, ref i), gamePath);
                     case "--lizard-poses": return LizardPoses(Next(args, ref i), gamePath);
+                    case "--capture-window": { string address = Next(args, ref i); return CaptureWindow(address, Next(args, ref i)); }
+                    case "--detect-edges": { string input = Next(args, ref i); return DetectEdges(input, Next(args, ref i)); }
                     default:
-                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--lizard green|pink|blue|white|none] [--fps 30] [--stats] [--list-windows] [--list-sprites [filter]] [--render-still out.png [--seconds 3]]");
+                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--edges] [--edges-debug] [--lizard green|pink|blue|white|none] [--fps 30] [--stats] [--list-windows] [--list-sprites [filter]] [--render-still out.png [--seconds 3]]");
                         return 2;
                 }
             }
@@ -62,7 +67,7 @@ namespace SlugcatLinux
                 Console.Error.WriteLine("Unknown slugcat: " + slugcatName);
                 return 2;
             }
-            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats, breed);
+            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats, breed, edges, edgesDebug);
         }
 
         // Names of the atlas elements loaded from the game, optionally filtered (case-insensitive substring).
@@ -126,6 +131,71 @@ namespace SlugcatLinux
         }
 
         // Dev aid: each breed drawn facing left and right in a fixed straight pose, jaw closed and open.
+        // Dev aid: capture one window by Hyprland address (or "active") to a PNG.
+        private static int CaptureWindow(string address, string outputPath)
+        {
+            if (address == "active")
+            {
+                using (System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(HyprlandIpc.Request("j/activewindow")))
+                    address = doc.RootElement.GetProperty("address").GetString();
+            }
+            using (WindowCapture capture = WindowCapture.Open())
+            {
+                if (capture == null) { Console.Error.WriteLine("Window capture unavailable (needs Hyprland toplevel export)."); return 1; }
+                WindowCapture.Frame frame = new WindowCapture.Frame();
+                Stopwatch watch = Stopwatch.StartNew();
+                if (!capture.TryCapture(WindowEnumerator.ParseAddress(address), frame)) { Console.Error.WriteLine("Capture failed for " + address); return 1; }
+                double ms = watch.Elapsed.TotalMilliseconds;
+                SkiaSharp.SKImageInfo info = new SkiaSharp.SKImageInfo(frame.Width, frame.Height, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                using (SkiaSharp.SKBitmap bitmap = new SkiaSharp.SKBitmap(info))
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(frame.Pixels, 0, bitmap.GetPixels(), frame.Width * frame.Height * 4);
+                    using (SkiaSharp.SKData data = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 90))
+                    using (System.IO.FileStream file = System.IO.File.Create(outputPath))
+                        data.SaveTo(file);
+                }
+                Console.WriteLine("Captured " + address + " " + frame.Width + "x" + frame.Height + " in " + ms.ToString("0.0") + " ms -> " + outputPath);
+            }
+            return 0;
+        }
+
+        // Dev aid: run the window-edge detector on an image and draw what it found
+        // (red = floors, cyan = walls) over a dimmed copy.
+        private static int DetectEdges(string inputPath, string outputPath)
+        {
+            using (SkiaSharp.SKBitmap source = SkiaSharp.SKBitmap.Decode(inputPath))
+            {
+                if (source == null) { Console.Error.WriteLine("Cannot read " + inputPath); return 1; }
+                using (SkiaSharp.SKBitmap bgra = source.Copy(SkiaSharp.SKColorType.Bgra8888))
+                {
+                    byte[] pixels = bgra.Bytes;
+                    SlugcatLinux.Terrain.EdgeDetector detector = new SlugcatLinux.Terrain.EdgeDetector();
+                    detector.Detect(pixels, bgra.Width, bgra.Height, bgra.RowBytes); // warm up the JIT
+                    Stopwatch watch = Stopwatch.StartNew();
+                    List<SlugcatLinux.Terrain.EdgeLine> lines = detector.Detect(pixels, bgra.Width, bgra.Height, bgra.RowBytes);
+                    double ms = watch.Elapsed.TotalMilliseconds;
+                    using (SkiaSharp.SKCanvas canvas = new SkiaSharp.SKCanvas(bgra))
+                    using (SkiaSharp.SKPaint dim = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(0, 0, 0, 150) })
+                    using (SkiaSharp.SKPaint floor = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(255, 60, 60), StrokeWidth = 3 })
+                    using (SkiaSharp.SKPaint wall = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(60, 230, 255), StrokeWidth = 3 })
+                    {
+                        canvas.DrawRect(0, 0, bgra.Width, bgra.Height, dim);
+                        foreach (SlugcatLinux.Terrain.EdgeLine l in lines)
+                        {
+                            if (l.Horizontal) canvas.DrawLine(l.Start, l.Position, l.End, l.Position, floor);
+                            else canvas.DrawLine(l.Position, l.Start, l.Position, l.End, wall);
+                        }
+                    }
+                    using (SkiaSharp.SKData data = bgra.Encode(SkiaSharp.SKEncodedImageFormat.Png, 90))
+                    using (System.IO.FileStream file = System.IO.File.Create(outputPath))
+                        data.SaveTo(file);
+                    foreach (SlugcatLinux.Terrain.EdgeLine l in lines) Console.WriteLine("  " + l);
+                    Console.WriteLine(lines.Count + " lines in " + ms.ToString("0.0") + " ms (" + bgra.Width + "x" + bgra.Height + ") -> " + outputPath);
+                }
+            }
+            return 0;
+        }
+
         private static int LizardPoses(string outPath, string gamePath)
         {
             RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
