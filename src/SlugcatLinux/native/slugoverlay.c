@@ -21,11 +21,24 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define SO_MAX_OUTPUTS 16
+#define SO_EVENT_QUEUE 256
+
+// Pointer events handed to C#. Coordinates are surface-local logical pixels.
+enum { SO_EV_ENTER = 1, SO_EV_LEAVE = 2, SO_EV_MOTION = 3, SO_EV_BUTTON = 4 };
+
+struct so_event {
+    int32_t type;
+    int32_t output;   // output index the pointer is on
+    double x, y;
+    uint32_t button;  // linux input code (BTN_LEFT = 0x110, BTN_RIGHT = 0x111)
+    uint32_t pressed;
+};
 
 struct so_buffer {
     struct wl_buffer *buffer;
@@ -63,6 +76,16 @@ struct so_ctx {
     struct zwlr_layer_shell_v1 *layer_shell;
     struct wp_viewporter *viewporter;
     struct wp_fractional_scale_manager_v1 *fractional_manager;
+    struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
+    struct wl_seat *seat;
+    struct wl_pointer *pointer;
+    struct wp_cursor_shape_device_v1 *cursor_shape;
+    uint32_t enter_serial;
+    int pointer_output;  // -1 when the pointer is not over one of our surfaces
+    double pointer_x, pointer_y;
+    uint32_t cursor_shape_id;
+    struct so_event events[SO_EVENT_QUEUE];
+    int event_head, event_count;
     struct so_output outputs[SO_MAX_OUTPUTS];
     int output_count;
     int outputs_changed;
@@ -234,6 +257,121 @@ static void destroy_output(struct so_output *o) {
     o->ctx = ctx;
 }
 
+
+// ---- pointer ----
+
+static void push_event(struct so_ctx *ctx, int type, uint32_t button, uint32_t pressed) {
+    if (ctx->event_count == SO_EVENT_QUEUE) {  // drop the oldest motion rather than a button
+        ctx->event_head = (ctx->event_head + 1) % SO_EVENT_QUEUE;
+        ctx->event_count--;
+    }
+    struct so_event *e = &ctx->events[(ctx->event_head + ctx->event_count) % SO_EVENT_QUEUE];
+    e->type = type;
+    e->output = ctx->pointer_output;
+    e->x = ctx->pointer_x;
+    e->y = ctx->pointer_y;
+    e->button = button;
+    e->pressed = pressed;
+    ctx->event_count++;
+}
+
+static int output_for_surface(struct so_ctx *ctx, struct wl_surface *surface) {
+    for (int i = 0; i < ctx->output_count; i++)
+        if (ctx->outputs[i].surface == surface && surface) return i;
+    return -1;
+}
+
+static void apply_cursor_shape(struct so_ctx *ctx) {
+    if (ctx->cursor_shape && ctx->pointer_output >= 0)
+        wp_cursor_shape_device_v1_set_shape(ctx->cursor_shape, ctx->enter_serial, ctx->cursor_shape_id);
+}
+
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface,
+                          wl_fixed_t x, wl_fixed_t y) {
+    (void)p;
+    struct so_ctx *ctx = data;
+    ctx->enter_serial = serial;
+    ctx->pointer_output = output_for_surface(ctx, surface);
+    ctx->pointer_x = wl_fixed_to_double(x);
+    ctx->pointer_y = wl_fixed_to_double(y);
+    apply_cursor_shape(ctx);  // without this the cursor would be undefined over our surface
+    push_event(ctx, SO_EV_ENTER, 0, 0);
+}
+
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial, struct wl_surface *surface) {
+    (void)p; (void)serial; (void)surface;
+    struct so_ctx *ctx = data;
+    push_event(ctx, SO_EV_LEAVE, 0, 0);
+    ctx->pointer_output = -1;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)p; (void)time;
+    struct so_ctx *ctx = data;
+    ctx->pointer_x = wl_fixed_to_double(x);
+    ctx->pointer_y = wl_fixed_to_double(y);
+    // Coalesce consecutive motions so a fast mouse cannot flood the queue.
+    if (ctx->event_count > 0) {
+        struct so_event *last = &ctx->events[(ctx->event_head + ctx->event_count - 1) % SO_EVENT_QUEUE];
+        if (last->type == SO_EV_MOTION && last->output == ctx->pointer_output) {
+            last->x = ctx->pointer_x;
+            last->y = ctx->pointer_y;
+            return;
+        }
+    }
+    push_event(ctx, SO_EV_MOTION, 0, 0);
+}
+
+static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
+                           uint32_t button, uint32_t state) {
+    (void)p; (void)serial; (void)time;
+    push_event(data, SO_EV_BUTTON, button, state == WL_POINTER_BUTTON_STATE_PRESSED);
+}
+
+static void pointer_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
+    (void)d; (void)p; (void)t; (void)a; (void)v;
+}
+static void pointer_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+static void pointer_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
+static void pointer_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
+static void pointer_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+    .frame = pointer_frame,
+    .axis_source = pointer_axis_source,
+    .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
+};
+
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
+    struct so_ctx *ctx = data;
+    int has_pointer = (caps & WL_SEAT_CAPABILITY_POINTER) != 0;
+    if (has_pointer && !ctx->pointer) {
+        ctx->pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(ctx->pointer, &pointer_listener, ctx);
+        if (ctx->cursor_shape_manager)
+            ctx->cursor_shape = wp_cursor_shape_manager_v1_get_pointer(ctx->cursor_shape_manager, ctx->pointer);
+    } else if (!has_pointer && ctx->pointer) {
+        if (ctx->cursor_shape) wp_cursor_shape_device_v1_destroy(ctx->cursor_shape);
+        ctx->cursor_shape = NULL;
+        wl_pointer_release(ctx->pointer);
+        ctx->pointer = NULL;
+        ctx->pointer_output = -1;
+    }
+}
+
+static void seat_name(void *data, struct wl_seat *seat, const char *name) { (void)data; (void)seat; (void)name; }
+
+static const struct wl_seat_listener seat_listener = {
+    .capabilities = seat_capabilities,
+    .name = seat_name,
+};
+
 // ---- registry ----
 
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name,
@@ -249,6 +387,11 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         ctx->viewporter = wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
     } else if (strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
         ctx->fractional_manager = wl_registry_bind(registry, name, &wp_fractional_scale_manager_v1_interface, 1);
+    } else if (strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        ctx->cursor_shape_manager = wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+    } else if (strcmp(interface, wl_seat_interface.name) == 0 && !ctx->seat) {
+        ctx->seat = wl_registry_bind(registry, name, &wl_seat_interface, version < 5 ? version : 5);
+        wl_seat_add_listener(ctx->seat, &seat_listener, ctx);
     } else if (strcmp(interface, wl_output_interface.name) == 0 && version >= 4) {
         for (int i = 0; i < SO_MAX_OUTPUTS; i++) {
             struct so_output *o = &ctx->outputs[i];
@@ -290,6 +433,8 @@ struct so_ctx *so_open(const char *namespace_) {
     struct so_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) return NULL;
     snprintf(ctx->namespace_, sizeof(ctx->namespace_), "%s", namespace_ ? namespace_ : "slugcat");
+    ctx->pointer_output = -1;
+    ctx->cursor_shape_id = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
     ctx->display = wl_display_connect(NULL);
     if (!ctx->display) { free(ctx); return NULL; }
     ctx->registry = wl_display_get_registry(ctx->display);
@@ -313,6 +458,10 @@ void so_close(struct so_ctx *ctx) {
     if (!ctx) return;
     for (int i = 0; i < ctx->output_count; i++)
         if (ctx->outputs[i].wl_output) destroy_output(&ctx->outputs[i]);
+    if (ctx->cursor_shape) wp_cursor_shape_device_v1_destroy(ctx->cursor_shape);
+    if (ctx->pointer) wl_pointer_release(ctx->pointer);
+    if (ctx->seat) wl_seat_release(ctx->seat);
+    if (ctx->cursor_shape_manager) wp_cursor_shape_manager_v1_destroy(ctx->cursor_shape_manager);
     if (ctx->fractional_manager) wp_fractional_scale_manager_v1_destroy(ctx->fractional_manager);
     if (ctx->viewporter) wp_viewporter_destroy(ctx->viewporter);
     if (ctx->layer_shell) zwlr_layer_shell_v1_destroy(ctx->layer_shell);
@@ -410,8 +559,8 @@ void so_end_frame(struct so_ctx *ctx, int index, int dx, int dy, int dw, int dh)
     wl_display_flush(ctx->display);
 }
 
-// Replace the input region with these logical-pixel rectangles (x, y, w, h quadruples).
-// count == 0 makes the whole overlay click-through again.
+// Replace the input region with these logical-pixel rectangles (x, y, w, h quadruples) and commit.
+// count == 0 makes the whole overlay click-through again. Call only when the region changes.
 void so_set_input_rects(struct so_ctx *ctx, int index, const int *rects, int count) {
     if (index < 0 || index >= ctx->output_count) return;
     struct so_output *o = &ctx->outputs[index];
@@ -421,4 +570,34 @@ void so_set_input_rects(struct so_ctx *ctx, int index, const int *rects, int cou
         wl_region_add(region, rects[i * 4], rects[i * 4 + 1], rects[i * 4 + 2], rects[i * 4 + 3]);
     wl_surface_set_input_region(o->surface, region);
     wl_region_destroy(region);
+    // The region is double-buffered state: commit so it applies even when no frame is drawn.
+    if (o->configured) {
+        wl_surface_commit(o->surface);
+        wl_display_flush(ctx->display);
+    }
+}
+
+// Pop the oldest pointer event. Returns 1 and fills the fields, or 0 when the queue is empty.
+int so_next_event(struct so_ctx *ctx, int *type, int *output, double *x, double *y,
+                  unsigned *button, int *pressed) {
+    if (ctx->event_count == 0) return 0;
+    struct so_event *e = &ctx->events[ctx->event_head];
+    ctx->event_head = (ctx->event_head + 1) % SO_EVENT_QUEUE;
+    ctx->event_count--;
+    *type = e->type;
+    *output = e->output;
+    *x = e->x;
+    *y = e->y;
+    *button = e->button;
+    *pressed = (int)e->pressed;
+    return 1;
+}
+
+// Cursor shown while the pointer is over the overlay (wp_cursor_shape_device_v1 shape enum:
+// 1 default, 4 pointer, 16 grab, 17 grabbing).
+void so_set_cursor(struct so_ctx *ctx, unsigned shape) {
+    if (ctx->cursor_shape_id == shape) return;
+    ctx->cursor_shape_id = shape;
+    apply_cursor_shape(ctx);
+    wl_display_flush(ctx->display);
 }

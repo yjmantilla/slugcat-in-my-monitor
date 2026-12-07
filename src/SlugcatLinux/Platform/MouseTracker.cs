@@ -18,6 +18,8 @@ namespace RainWorldDesktopPet.Desktop
         private bool initialized;
         private bool leftDown;
         private bool clickPending;
+        private int seenPressSerial;
+        private static int pressSerial;
 
         /// <summary>Optional cursor source (desktop/logical pixels); null = ask Hyprland.</summary>
         public static Func<Vec2?> CursorSource { get; set; }
@@ -45,8 +47,24 @@ namespace RainWorldDesktopPet.Desktop
             LeftButtonDown = left;
         }
 
+        /// <summary>
+        /// Left-button state from the overlay. On Wayland only presses on our own surfaces are
+        /// visible (the Windows build sees every click on the desktop).
+        /// </summary>
+        internal static void ReportLeftButton(bool down)
+        {
+            if (down && !LeftButtonDown) System.Threading.Interlocked.Increment(ref pressSerial);
+            LeftButtonDown = down;
+        }
+
         public void Sample(double elapsedSeconds)
         {
+            int serial = System.Threading.Volatile.Read(ref pressSerial);
+            if (serial != seenPressSerial)
+            {
+                seenPressSerial = serial;
+                clickPending = true;
+            }
             Vec2? desktop = QueryDesktopCursor();
             if (!desktop.HasValue) return;
             Position = DesktopWorldTransform.ToSimulation(desktop.Value);
@@ -64,7 +82,7 @@ namespace RainWorldDesktopPet.Desktop
             lastPosition = Position;
         }
 
-        private static Vec2? QueryHyprland()
+        internal static Vec2? QueryHyprland()
         {
             using (JsonDocument doc = HyprlandIpc.RequestJson("cursorpos"))
             {

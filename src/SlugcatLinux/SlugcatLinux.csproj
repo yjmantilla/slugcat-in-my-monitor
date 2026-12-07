@@ -18,6 +18,7 @@
             Exclude="../RainWorldDesktopPet/Graphics/DirectCompositionHost.cs" />
     <!-- Desktop/: data types compile as-is; MonitorManager and WindowEnumerator are #if-guarded upstream
          and replaced in Platform/; MouseTracker, NativeMethods and the Win32 hooks are replaced or left out. -->
+    <Shared Include="../RainWorldDesktopPet/UI/RadialCommandMenu.cs" />
     <Shared Include="../RainWorldDesktopPet/Desktop/DesktopSurface.cs;../RainWorldDesktopPet/Desktop/MonitorManager.cs;../RainWorldDesktopPet/Desktop/MouseAttentionState.cs;../RainWorldDesktopPet/Desktop/MouseHookHitSnapshot.cs;../RainWorldDesktopPet/Desktop/WindowEnumerator.cs" />
     <Compile Include="@(Shared)" Link="Shared/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>

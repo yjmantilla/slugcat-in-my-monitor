@@ -1,6 +1,6 @@
 # Builds libslugoverlay.so (Wayland layer-shell overlay helper). Needs wayland-client + wayland-scanner.
 OUT ?= build
-PROTOCOLS = wlr-layer-shell-unstable-v1 fractional-scale-v1 viewporter xdg-shell
+PROTOCOLS = wlr-layer-shell-unstable-v1 fractional-scale-v1 viewporter xdg-shell cursor-shape-v1 tablet-v2
 HEADERS = $(PROTOCOLS:%=$(OUT)/%-client-protocol.h)
 SOURCES = $(PROTOCOLS:%=$(OUT)/%-protocol.c)
 CFLAGS ?= -O2 -g

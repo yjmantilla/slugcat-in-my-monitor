@@ -412,6 +412,31 @@ namespace System.Drawing
 
         public void DrawLine(Pen pen, int x1, int y1, int x2, int y2) => DrawLine(pen, (float)x1, y1, x2, y2);
 
+        public void FillPath(Brush brush, GraphicsPath path)
+        {
+            using (SKPath skPath = path.ToSk())
+            using (SKPaint paint = FillPaint(brush))
+                canvas.DrawPath(skPath, paint);
+            Touch();
+        }
+
+        public void FillRectangle(Brush brush, float x, float y, float width, float height)
+        {
+            using (SKPaint paint = FillPaint(brush))
+                canvas.DrawRect(SKRect.Create(x, y, width, height), paint);
+            Touch();
+        }
+
+        public void FillRectangle(Brush brush, int x, int y, int width, int height)
+            => FillRectangle(brush, (float)x, y, width, height);
+
+        public void FillRectangle(Brush brush, Rectangle rect)
+            => FillRectangle(brush, (float)rect.X, rect.Y, rect.Width, rect.Height);
+
+        public void DrawImage(Image image, Rectangle destRect, int srcX, int srcY, int srcWidth, int srcHeight,
+            GraphicsUnit srcUnit)
+            => DrawImage(image, destRect, (float)srcX, srcY, srcWidth, srcHeight, srcUnit, null);
+
         public void FillEllipse(Brush brush, float x, float y, float width, float height)
         {
             using (SKPaint paint = FillPaint(brush))
@@ -594,24 +619,35 @@ namespace System.Drawing.Drawing2D
 
     public sealed class GraphicsPath : IDisposable
     {
-        private readonly List<PointF[]> polygons = new List<PointF[]>();
+        // Figures are built the GDI way: consecutive AddArc calls join with a line, CloseFigure
+        // ends the figure, AddPolygon is always its own closed figure.
+        private readonly SKPath path = new SKPath();
+        private bool figureOpen;
 
-        public void AddPolygon(PointF[] points) => polygons.Add((PointF[])points.Clone());
-
-        internal SKPath ToSk()
+        public void AddPolygon(PointF[] points)
         {
-            SKPath path = new SKPath();
-            foreach (PointF[] polygon in polygons)
-            {
-                if (polygon.Length == 0) continue;
-                path.MoveTo(polygon[0].X, polygon[0].Y);
-                for (int i = 1; i < polygon.Length; i++) path.LineTo(polygon[i].X, polygon[i].Y);
-                path.Close();
-            }
-            return path;
+            if (points == null || points.Length == 0) return;
+            figureOpen = false;
+            path.MoveTo(points[0].X, points[0].Y);
+            for (int i = 1; i < points.Length; i++) path.LineTo(points[i].X, points[i].Y);
+            path.Close();
         }
 
-        public void Dispose() { }
+        public void AddArc(RectangleF rect, float startAngle, float sweepAngle)
+        {
+            path.ArcTo(SKRect.Create(rect.X, rect.Y, rect.Width, rect.Height), startAngle, sweepAngle, !figureOpen);
+            figureOpen = true;
+        }
+
+        public void CloseFigure()
+        {
+            if (figureOpen) path.Close();
+            figureOpen = false;
+        }
+
+        internal SKPath ToSk() => new SKPath(path);
+
+        public void Dispose() => path.Dispose();
     }
 }
 

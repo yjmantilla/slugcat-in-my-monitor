@@ -2,22 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using RainWorldDesktopPet.AI;
 using RainWorldDesktopPet.Core;
 using RainWorldDesktopPet.Desktop;
 using RainWorldDesktopPet.Graphics;
 using RainWorldDesktopPet.RainWorld;
+using RainWorldDesktopPet.UI;
 using SlugcatLinux.Platform;
 
 namespace SlugcatLinux
 {
     /// <summary>
-    /// Stage 2 of the Linux port: one pet on a click-through Wayland overlay. Each output keeps its
-    /// own two shm buffers; per frame only the rectangle around the pet is cleared, redrawn and
+    /// One pet on a click-through Wayland overlay. Each output keeps its own two shm buffers; per
+    /// frame only the rectangle around the pet (and the command wheel) is cleared, redrawn and
     /// damaged, so idle cost stays small even on a 2560x1600 panel.
+    ///
+    /// Input: Wayland has no global mouse hook, so the overlay's input region is kept to a small
+    /// rectangle around the pet; everything else stays click-through. While a drag or the command
+    /// wheel is active the region grows to the whole output so the overlay sees every motion and
+    /// the click that closes the wheel.
     /// </summary>
     internal sealed class OverlayRunner
     {
-        private const int BoundsPadding = 48; // logical px around pose.GraphicsBounds
+        private const int BoundsPadding = 48;   // logical px around pose.GraphicsBounds for drawing
+        private const int HitInset = 14;        // logical px trimmed off GraphicsBounds for the input region
+        private const double InteractiveFramesPerSecond = 60.0;
 
         private sealed class OutputState
         {
@@ -25,6 +34,7 @@ namespace SlugcatLinux
             internal MonitorInfo Monitor;
             internal Rectangle LastDamage;                       // device px, what is on screen now
             internal readonly Dictionary<IntPtr, Rectangle> DrawnInBuffer = new Dictionary<IntPtr, Rectangle>();
+            internal Rectangle InputRegion = new Rectangle(-1, -1, 0, 0); // logical, output-local; sentinel = unset
         }
 
         private readonly WaylandOverlay overlay;
@@ -36,6 +46,13 @@ namespace SlugcatLinux
         private long lastLayoutStamp;
         private double refreshBurstUntil;
         private long renderTicks, renderFrames;
+
+        private readonly RadialCommandMenu commandMenu = new RadialCommandMenu();
+        private RadialCommandHitSnapshot commandHit = RadialCommandHitSnapshot.Empty;
+        private bool dragging;
+        private bool pointerInside;
+        private Vec2 pointerDesktop;
+        private WaylandOverlay.CursorShape cursorShape = WaylandOverlay.CursorShape.Default;
 
         private readonly double framesPerSecond;
         private readonly bool showStats;
@@ -64,6 +81,8 @@ namespace SlugcatLinux
                 GameLoop loop = new GameLoop(IntPtr.Zero, installation, id, 0, null);
                 Console.WriteLine("Assets: " + loop.AssetStatus);
                 OverlayRunner runner = new OverlayRunner(overlay, loop, framesPerSecond, showStats);
+                // Exact pointer from Wayland while it is over the overlay, Hyprland IPC otherwise.
+                MouseTracker.CursorSource = () => runner.pointerInside ? runner.pointerDesktop : MouseTracker.QueryHyprland();
                 Console.CancelKeyPress += (s, e) => { e.Cancel = true; runner.stopRequested = true; };
                 using (runner.events = terrain ? HyprlandEvents.Start() : null)
                     return runner.Loop();
@@ -73,7 +92,6 @@ namespace SlugcatLinux
         private int Loop()
         {
             RefreshOutputs();
-            double tick = 1.0 / framesPerSecond;
             double nextTick = clock.Elapsed.TotalSeconds;
             while (!stopRequested)
             {
@@ -87,18 +105,23 @@ namespace SlugcatLinux
                     return 1;
                 }
                 if (r > 0) RefreshOutputs();
+                HandlePointerEvents();
 
                 double now = clock.Elapsed.TotalSeconds;
                 if (now < nextTick) continue;
+                // Smoother while the user is interacting; the idle rate is the battery setting.
+                double tick = 1.0 / (dragging || commandMenu.IsVisible
+                    ? Math.Max(framesPerSecond, InteractiveFramesPerSecond) : framesPerSecond);
                 nextTick = Math.Max(nextTick + tick, now);
 
                 if (events != null) TrackWindows(now);
                 loop.Advance(IntPtr.Zero);
-                SlugcatPose pose = null;
+                UpdateCommandMenu();
+                SlugcatPose pose = loop.BuildPose();
                 foreach (OutputState output in outputs.Values)
                 {
-                    if (pose == null) pose = loop.BuildPose();
                     DrawOutput(output, pose);
+                    UpdateInputRegion(output, pose);
                 }
             }
             return 0;
@@ -143,6 +166,156 @@ namespace SlugcatLinux
             if (needsRefresh) loop.World.RequestRefresh(IntPtr.Zero);
         }
 
+        // ---- input ----
+
+        private void HandlePointerEvents()
+        {
+            WaylandOverlay.PointerEvent e;
+            while (overlay.TryNextEvent(out e))
+            {
+                OutputState output;
+                if (e.Output >= 0 && outputs.TryGetValue(e.Output, out output))
+                    pointerDesktop = new Vec2(output.Monitor.Bounds.X + e.X, output.Monitor.Bounds.Y + e.Y);
+                switch (e.Type)
+                {
+                    case WaylandOverlay.PointerEventType.Enter:
+                        pointerInside = true;
+                        UpdateHoverCursor();
+                        break;
+                    case WaylandOverlay.PointerEventType.Leave:
+                        pointerInside = false;
+                        cursorShape = WaylandOverlay.CursorShape.Default;
+                        break;
+                    case WaylandOverlay.PointerEventType.Motion:
+                        UpdateHoverCursor();
+                        break;
+                    case WaylandOverlay.PointerEventType.Button:
+                        if (e.Button == WaylandOverlay.ButtonLeft) OnLeftButton(e.Pressed);
+                        else if (e.Button == WaylandOverlay.ButtonRight && e.Pressed) OnRightPress();
+                        break;
+                }
+            }
+        }
+
+        private void OnLeftButton(bool pressed)
+        {
+            MouseTracker.ReportLeftButton(pressed);
+            if (!pressed)
+            {
+                if (dragging)
+                {
+                    dragging = false;
+                    loop.EndGrab();
+                }
+                UpdateHoverCursor();
+                return;
+            }
+
+            if (commandMenu.Target != null)
+            {
+                DesktopPetCommand command;
+                if (commandHit.TryHit(pointerDesktop, out command)) loop.SetCommand(command);
+                CloseCommandMenu(false); // any click closes the wheel; outside it the click is swallowed
+                return;
+            }
+
+            if (loop.HitTest(pointerDesktop) && loop.BeginGrab(pointerDesktop))
+            {
+                dragging = true;
+                SetCursor(WaylandOverlay.CursorShape.Grabbing);
+            }
+        }
+
+        private void OnRightPress()
+        {
+            if (commandMenu.Target != null)
+            {
+                CloseCommandMenu(false);
+                return;
+            }
+            if (!loop.HitTest(pointerDesktop)) return;
+            if (dragging)
+            {
+                dragging = false;
+                loop.EndGrab();
+            }
+            Vec2 center = loop.ToRenderedScreen(loop.Slugcat.Center);
+            MonitorInfo monitor = MonitorManager.FindNearest(new Point((int)Math.Round(center.X), (int)Math.Round(center.Y)));
+            CloseCommandMenu(true);
+            loop.SetCommandSelectionPending(true);
+            commandMenu.Open(loop, center, monitor.WorkArea);
+            commandHit = RadialCommandHitSnapshot.Empty;
+            SetCursor(WaylandOverlay.CursorShape.Default);
+        }
+
+        private void CloseCommandMenu(bool immediately)
+        {
+            if (commandMenu.Target != null) loop.SetCommandSelectionPending(false);
+            if (immediately) commandMenu.CloseImmediately();
+            else commandMenu.Close();
+            commandHit = RadialCommandHitSnapshot.Empty;
+        }
+
+        private void UpdateCommandMenu()
+        {
+            if (commandMenu.Target == null)
+            {
+                commandHit = RadialCommandHitSnapshot.Empty;
+                return;
+            }
+            Vec2 center = loop.ToRenderedScreen(loop.Slugcat.Center);
+            MonitorInfo monitor = MonitorManager.FindNearest(new Point((int)Math.Round(center.X), (int)Math.Round(center.Y)));
+            Vec2? cursor = MouseTracker.QueryDesktopCursor();
+            commandMenu.Update(center, monitor.WorkArea, cursor ?? pointerDesktop);
+            commandHit = commandMenu.CreateHitSnapshot();
+        }
+
+        private void UpdateHoverCursor()
+        {
+            if (dragging) SetCursor(WaylandOverlay.CursorShape.Grabbing);
+            else if (commandMenu.Target != null)
+                SetCursor(commandHit.Contains(pointerDesktop) ? WaylandOverlay.CursorShape.Pointer : WaylandOverlay.CursorShape.Default);
+            else SetCursor(loop.HitTest(pointerDesktop) ? WaylandOverlay.CursorShape.Grab : WaylandOverlay.CursorShape.Default);
+        }
+
+        private void SetCursor(WaylandOverlay.CursorShape shape)
+        {
+            if (shape == cursorShape) return;
+            cursorShape = shape;
+            overlay.SetCursor(shape);
+        }
+
+        // Keep the clickable area to the pet (or the whole output while dragging / choosing a command).
+        private void UpdateInputRegion(OutputState output, SlugcatPose pose)
+        {
+            Rectangle monitorBounds = output.Monitor.Bounds;
+            Rectangle region;
+            if (dragging || commandMenu.Target != null)
+            {
+                region = new Rectangle(0, 0, output.Info.LogicalWidth, output.Info.LogicalHeight);
+            }
+            else
+            {
+                RectangleF hit = pose.GraphicsBounds;
+                hit.Inflate(-HitInset, -HitInset);
+                hit.Intersect(monitorBounds);
+                region = hit.Width > 0 && hit.Height > 0
+                    ? Rectangle.FromLTRB((int)Math.Floor(hit.Left) - monitorBounds.X, (int)Math.Floor(hit.Top) - monitorBounds.Y,
+                        (int)Math.Ceiling(hit.Right) - monitorBounds.X, (int)Math.Ceiling(hit.Bottom) - monitorBounds.Y)
+                    : Rectangle.Empty;
+            }
+            // Small jitter is not worth a commit; the region only needs to roughly follow the pet.
+            Rectangle previous = output.InputRegion;
+            bool unchanged = previous.Width >= 0 && previous.X >= -1 &&
+                Math.Abs(previous.X - region.X) <= 2 && Math.Abs(previous.Y - region.Y) <= 2 &&
+                Math.Abs(previous.Right - region.Right) <= 2 && Math.Abs(previous.Bottom - region.Bottom) <= 2 &&
+                previous.IsEmpty == region.IsEmpty && !(previous.X == -1 && previous.Y == -1);
+            if (unchanged) return;
+            output.InputRegion = region;
+            overlay.SetInputRects(output.Info.Index, region.IsEmpty ? null
+                : new[] { region.X, region.Y, region.Width, region.Height });
+        }
+
         private void RefreshOutputs()
         {
             IList<MonitorInfo> monitors = MonitorManager.GetMonitors();
@@ -174,6 +347,7 @@ namespace SlugcatLinux
             Rectangle monitorBounds = output.Monitor.Bounds;
             RectangleF content = pose.GraphicsBounds;
             content.Inflate(BoundsPadding, BoundsPadding);
+            if (commandMenu.IsVisible) content = RectangleF.Union(content, commandMenu.GetRenderBounds());
             RectangleF local = RectangleF.Intersect(content, monitorBounds);
             bool visible = local.Width > 0 && local.Height > 0;
             if (!visible && output.LastDamage.IsEmpty) return false; // nothing to draw or erase
@@ -207,6 +381,7 @@ namespace SlugcatLinux
                     loop.Renderer.Render(g, pose, new RenderSpace(monitorBounds), false, loop.World,
                         loop.Slugcat, loop.AI, loop.AssetStatus, loop.SelectedSlugcat);
                     renderTicks += Stopwatch.GetTimestamp() - t0;
+                    if (commandMenu.IsVisible) commandMenu.Render(g, monitorBounds);
                     if (showStats && ++renderFrames % 600 == 0)
                         Console.WriteLine($"render {renderTicks * 1000.0 / Stopwatch.Frequency / renderFrames:0.00} ms/frame avg, last rect {device.Size}");
                 }
