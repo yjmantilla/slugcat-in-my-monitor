@@ -151,11 +151,11 @@ namespace SlugcatLinux.Creatures
             const double maxPitch = 25.0 * Math.PI / 180.0;
             double pitch = MathUtil.Clamp(Math.Atan2(along.Y, Math.Abs(along.X)), -maxPitch, maxPitch);
             along = new Vec2(dir * Math.Cos(pitch), Math.Sin(pitch));
-            double heading = Math.Atan2(along.X, -along.Y) * 180.0 / Math.PI + 180.0; // the snout is the sprite's bottom edge
+            double heading = Math.Atan2(along.X, -along.Y) * 180.0 / Math.PI; // sprites point up: the rounded top is the snout
             double jaw = lizard.PreviousJawOpen + (lizard.JawOpen - lizard.PreviousJawOpen) * alpha;
             int type = lizard.Breed.HeadGraphic;
             // Mirror the profile so the jaw stays below the head whichever way the lizard faces.
-            double flip = dir > 0 ? 1 : -1;
+            double flip = dir > 0 ? -1 : 1;
 
             // Turn frame: 0 = profile .. 3 = seen from above. Walking on floors it stays in profile.
             int turn = 0;
