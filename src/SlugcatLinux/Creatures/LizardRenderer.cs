@@ -145,7 +145,8 @@ namespace SlugcatLinux.Creatures
             Vec2 along = head - neck;
             if (along.Length < 0.001) along = new Vec2(dir, 0);
             along /= along.Length;
-            if (look.Length > 0.001) along = along * 0.75 + look / look.Length * 0.25;
+            // Only aim at things in front; something behind is handled by turning around.
+            if (look.Length > 0.001 && look.X * dir > 0) along = along * 0.75 + look / look.Length * 0.25;
             // Keep the head roughly level: a lizard on the ground tilts its head a little toward
             // what it looks at, it does not point it at the sky.
             const double maxPitch = 25.0 * Math.PI / 180.0;
@@ -164,9 +165,14 @@ namespace SlugcatLinux.Creatures
             Color eyeColor = Color.FromArgb(255, 12, 12, 14);
 
             AtlasSprite sprite;
-            // The lower jaw swings open below the head.
+            // The lower jaw hinges near the back of the head (sprite y 0.3 from the bottom) and
+            // swings its tip down, instead of pivoting around the middle of the head.
+            const double hingeAnchorY = 0.3;
             if (atlas.TryGet("LizardJaw" + turn + "." + Math.Min(2, type % 3), out sprite))
-                DrawElement(g, sprite, head, heading + flip * jaw * 32.0, scale * flip, scale, 0.5, 0.5, jawColor);
+            {
+                Vec2 hinge = head - along * ((0.5 - hingeAnchorY) * sprite.Element.SourceSize.Height * scale);
+                DrawElement(g, sprite, hinge, heading + flip * jaw * 24.0, scale * flip, scale, 0.5, hingeAnchorY, jawColor);
+            }
             if (jaw > 0.2 && atlas.TryGet("LizardUpperTeeth" + turn + "." + Math.Min(2, type % 3), out sprite))
                 DrawElement(g, sprite, head, heading, scale * flip, scale, 0.5, 0.5, Color.White);
             if (atlas.TryGet("LizardHead" + turn + "." + type, out sprite))
