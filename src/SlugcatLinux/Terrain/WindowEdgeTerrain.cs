@@ -27,6 +27,7 @@ namespace SlugcatLinux.Terrain
         private const double MatchOverlap = 0.7;
         private const int MinFloorLogicalWidth = 60;
         private const int MinWallLogicalHeight = 40;
+        private const int FrameInset = 1;
         // Where a wall crosses a floor, cut a doorway this tall above the floor so the slugcat
         // can walk through on the floor (table columns would otherwise wall it into cells).
         private const int DoorwayLogicalHeight = 44;
@@ -220,10 +221,14 @@ namespace SlugcatLinux.Terrain
         {
             floors.Clear();
             walls.Clear();
+            double now = clock.Elapsed.TotalSeconds;
             foreach (KeyValuePair<long, WindowState> pair in states)
             {
                 Rectangle bounds;
+                double asked;
                 DesktopCollisionWorld.InnerTerrain terrain;
+                // Only windows the physics laid out just now, i.e. what the slugcat can touch.
+                if (!lastAsked.TryGetValue(pair.Key, out asked) || now - asked > 0.5) continue;
                 if (!visible.TryGetValue(pair.Key, out bounds) || (terrain = Translate(pair.Key, bounds)) == null) continue;
                 floors.AddRange(terrain.Floors);
                 walls.AddRange(terrain.Walls);
@@ -277,12 +282,19 @@ namespace SlugcatLinux.Terrain
                 floors.Add(new Rectangle(x, (int)Math.Round(t.Line.Position / scale), width, 1));
             }
             List<Rectangle> walls = new List<Rectangle>();
+            // The window's bottom edge also gets a doorway, so walking along the screen bottom
+            // past windows is never blocked by their walls.
+            List<Rectangle> cuts = new List<Rectangle>(floors) { new Rectangle(0, bounds.Height, bounds.Width, 1) };
             foreach (Tracked t in state.Tracked)
             {
                 if (t.Hits < ConfirmHits || t.Line.Horizontal) continue;
                 int x = (int)Math.Round(t.Line.Position / scale);
-                CarveDoorways(x, (int)Math.Round(t.Line.Start / scale), (int)Math.Round(t.Line.End / scale), floors, walls);
+                CarveDoorways(x, (int)Math.Round(t.Line.Start / scale), (int)Math.Round(t.Line.End / scale), cuts, walls);
             }
+            // The inside of the window's own left and right frame: climbable from within (the
+            // shared world only offers the outside, which tiled layouts leave no room for).
+            CarveDoorways(FrameInset, 0, bounds.Height, cuts, walls);
+            CarveDoorways(bounds.Width - 1 - FrameInset, 0, bounds.Height, cuts, walls);
             state.Local = new Published { Floors = floors.ToArray(), Walls = walls.ToArray() };
         }
 

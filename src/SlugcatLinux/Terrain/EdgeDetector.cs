@@ -75,7 +75,8 @@ namespace SlugcatLinux.Terrain
                         lastStrong = a;
                         continue;
                     }
-                    if (runStart >= 0 && a - lastStrong > MaxGap)
+                    // Close the run after a long enough gap, or at the end of the line.
+                    if (runStart >= 0 && (a - lastStrong > MaxGap || a == along - Margin))
                     {
                         int end = lastStrong + 1;
                         if (end - runStart >= minLength && Flat(horizontal, width, c - 2, runStart, end) &&
