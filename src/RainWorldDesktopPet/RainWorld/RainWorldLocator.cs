@@ -88,9 +88,13 @@ namespace RainWorldDesktopPet.RainWorld
         private static IList<string> FindSteamRoots()
         {
             List<string> roots = new List<string>();
+#if LINUX_PORT
+            roots.AddRange(RainWorldDesktopPet.Desktop.LinuxSteam.Roots());
+#else
             ReadRegistryPath(roots, Registry.CurrentUser, @"Software\Valve\Steam", "SteamPath");
             ReadRegistryPath(roots, Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath");
             ReadRegistryPath(roots, Registry.LocalMachine, @"SOFTWARE\Valve\Steam", "InstallPath");
+#endif
             return roots;
         }
 

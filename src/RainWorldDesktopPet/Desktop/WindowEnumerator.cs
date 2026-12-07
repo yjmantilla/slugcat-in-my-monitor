@@ -76,6 +76,7 @@ namespace RainWorldDesktopPet.Desktop
         public string ClassName;
     }
 
+#if !LINUX_PORT
     public sealed class WindowEnumerator
     {
         private const uint WindowTextTimeoutMilliseconds = 50;
@@ -205,4 +206,5 @@ namespace RainWorldDesktopPet.Desktop
             return builder.ToString();
         }
     }
+#endif
 }

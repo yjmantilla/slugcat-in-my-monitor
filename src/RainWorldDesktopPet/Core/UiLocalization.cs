@@ -3,7 +3,9 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
+#if !LINUX_PORT
 using System.Windows.Forms;
+#endif
 
 namespace RainWorldDesktopPet.Core
 {
@@ -86,6 +88,7 @@ namespace RainWorldDesktopPet.Core
 
         private static void RefreshOpenTrayMenus(UiLanguage language)
         {
+#if !LINUX_PORT
             try
             {
                 for (int formIndex = 0; formIndex < Application.OpenForms.Count; formIndex++)
@@ -109,8 +112,10 @@ namespace RainWorldDesktopPet.Core
             {
                 // Localization must remain non-fatal. Saved language still applies next launch.
             }
+#endif
         }
 
+#if !LINUX_PORT
         private static void TranslateItems(ToolStripItemCollection items, UiLanguage language)
         {
             if (items == null) return;
@@ -125,6 +130,7 @@ namespace RainWorldDesktopPet.Core
                     TranslateItems(dropDown.DropDownItems, language);
             }
         }
+#endif
 
         private static string TranslateTrayText(string value, UiLanguage language)
         {

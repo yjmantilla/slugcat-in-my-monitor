@@ -1,0 +1,92 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Threading;
+using RainWorldDesktopPet.Core;
+using RainWorldDesktopPet.Creature;
+using RainWorldDesktopPet.Desktop;
+using RainWorldDesktopPet.Graphics;
+using RainWorldDesktopPet.RainWorld;
+
+namespace SlugcatLinux
+{
+    internal static class Cli
+    {
+        internal static int Run(string[] args)
+        {
+            string still = null, slugcatName = "white", gamePath = null;
+            double seconds = 3.0;
+            for (int i = 0; i < args.Length; i++)
+            {
+                switch (args[i])
+                {
+                    case "--render-still": still = Next(args, ref i); break;
+                    case "--slugcat": slugcatName = Next(args, ref i); break;
+                    case "--seconds": seconds = double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture); break;
+                    case "--game": gamePath = Next(args, ref i); break;
+                    default:
+                        Console.Error.WriteLine("usage: slugcat-linux --render-still out.png [--slugcat white|yellow|red|...] [--seconds 3] [--game <Rain World dir>]");
+                        return 2;
+                }
+            }
+            if (still == null)
+            {
+                Console.Error.WriteLine("Only --render-still is implemented yet (stage 1 of the Linux port).");
+                return 2;
+            }
+            return RenderStill(still, slugcatName, seconds, gamePath);
+        }
+
+        private static string Next(string[] args, ref int i)
+        {
+            if (i + 1 >= args.Length) throw new ArgumentException(args[i] + " needs a value");
+            return args[++i];
+        }
+
+        // Simulate the pet for a while on a virtual 800x400 "monitor" (no real windows), then draw one frame.
+        private static int RenderStill(string outPath, string slugcatName, double seconds, string gamePath)
+        {
+            RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
+            if (installation == null)
+            {
+                Console.Error.WriteLine("Rain World not found. Pass --game or set RAIN_WORLD_PATH.");
+                return 1;
+            }
+            Console.WriteLine("Rain World: " + installation.RootPath + " (" + installation.ReadGameVersion() + ")");
+
+            SlugcatId id;
+            if (!SlugcatProfiles.TryParse(slugcatName, out id))
+            {
+                Console.Error.WriteLine("Unknown slugcat: " + slugcatName);
+                return 2;
+            }
+
+            Rectangle desk = new Rectangle(0, 0, 800, 400);
+            MonitorManager.Override = new List<MonitorInfo> { new MonitorInfo("virtual", desk, desk, true) };
+            WindowEnumerator.Enabled = false;
+            MouseTracker.CursorSource = () => new Vec2(400, 150);
+
+            GameLoop loop = new GameLoop(IntPtr.Zero, installation, id, 0, null);
+            Console.WriteLine("Assets: " + loop.AssetStatus);
+            Stopwatch clock = Stopwatch.StartNew();
+            while (clock.Elapsed.TotalSeconds < seconds)
+            {
+                loop.Advance(IntPtr.Zero);
+                Thread.Sleep(8);
+            }
+
+            SlugcatPose pose = loop.BuildPose();
+            using (Bitmap frame = new Bitmap(desk.Width, desk.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(frame))
+            {
+                g.Clear(Color.FromArgb(255, 32, 34, 40));
+                loop.Renderer.Render(g, pose, new RenderSpace(desk), false, loop.World,
+                    loop.Slugcat, loop.AI, loop.AssetStatus, loop.SelectedSlugcat);
+                frame.SavePng(outPath);
+            }
+            Console.WriteLine("Wrote " + outPath + " (slugcat at " + loop.Slugcat.Center + ")");
+            return 0;
+        }
+    }
+}

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+#if !LINUX_PORT
 using System.Windows.Forms;
+#endif
 
 namespace RainWorldDesktopPet.Desktop
 {
@@ -97,6 +99,7 @@ namespace RainWorldDesktopPet.Desktop
         }
     }
 
+#if !LINUX_PORT
     public static class MonitorManager
     {
         public static IList<MonitorInfo> GetMonitors()
@@ -151,4 +154,5 @@ namespace RainWorldDesktopPet.Desktop
             return dx * dx + dy * dy;
         }
     }
+#endif
 }

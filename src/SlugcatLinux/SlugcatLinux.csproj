@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Native Linux / Wayland build (issue #1). Compiles the platform-independent sources of
+       ../RainWorldDesktopPet unchanged where possible; Windows-only files are left out. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>slugcat-linux</AssemblyName>
+    <RootNamespace>SlugcatLinux</RootNamespace>
+    <DefineConstants>$(DefineConstants);LINUX_PORT</DefineConstants>
+    <NoWarn>$(NoWarn);CS0618;CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Shared Include="../RainWorldDesktopPet/AI/*.cs;../RainWorldDesktopPet/Audio/*.cs;../RainWorldDesktopPet/Core/*.cs;../RainWorldDesktopPet/Creature/*.cs;../RainWorldDesktopPet/Graphics/*.cs;../RainWorldDesktopPet/Physics/*.cs;../RainWorldDesktopPet/RainWorld/*.cs;../RainWorldDesktopPet/Workshop/*.cs"
+            Exclude="../RainWorldDesktopPet/Graphics/DirectCompositionHost.cs" />
+    <!-- Desktop/: data types compile as-is; MonitorManager and WindowEnumerator are #if-guarded upstream
+         and replaced in Platform/; MouseTracker, NativeMethods and the Win32 hooks are replaced or left out. -->
+    <Shared Include="../RainWorldDesktopPet/Desktop/DesktopSurface.cs;../RainWorldDesktopPet/Desktop/MonitorManager.cs;../RainWorldDesktopPet/Desktop/MouseAttentionState.cs;../RainWorldDesktopPet/Desktop/MouseHookHitSnapshot.cs;../RainWorldDesktopPet/Desktop/WindowEnumerator.cs" />
+    <Compile Include="@(Shared)" Link="Shared/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Same versions as build.ps1 uses for the Windows build. -->
+    <PackageReference Include="Fmod5Sharp" Version="2.0.2" />
+    <PackageReference Include="NVorbis" Version="0.8.6" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.1" />
+  </ItemGroup>
+</Project>

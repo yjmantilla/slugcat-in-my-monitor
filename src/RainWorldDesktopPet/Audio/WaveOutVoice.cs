@@ -130,6 +130,7 @@ namespace RainWorldDesktopPet.Audio
     // One process-wide output device mixes every active voice into a small
     // reusable ring. This avoids opening/closing dozens of WinMM handles when
     // eight pets produce footsteps, meows, and layered abilities together.
+#if !LINUX_PORT
     internal sealed class WaveOutMixer : IDisposable
     {
         private sealed class OutputBuffer
@@ -461,4 +462,5 @@ namespace RainWorldDesktopPet.Audio
             wake.Dispose();
         }
     }
+#endif
 }
