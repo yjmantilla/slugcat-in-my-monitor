@@ -171,7 +171,7 @@ namespace SlugcatLinux.Creatures
             if (atlas.TryGet("LizardJaw" + turn + "." + Math.Min(2, type % 3), out sprite))
             {
                 Vec2 hinge = head - along * ((0.5 - hingeAnchorY) * sprite.Element.SourceSize.Height * scale);
-                DrawElement(g, sprite, hinge, heading + flip * jaw * 24.0, scale * flip, scale, 0.5, hingeAnchorY, jawColor);
+                DrawElement(g, sprite, hinge, heading + dir * jaw * 24.0  /* tip turns down: clockwise when facing right */, scale * flip, scale, 0.5, hingeAnchorY, jawColor);
             }
             if (jaw > 0.2 && atlas.TryGet("LizardUpperTeeth" + turn + "." + Math.Min(2, type % 3), out sprite))
                 DrawElement(g, sprite, head, heading, scale * flip, scale, 0.5, 0.5, Color.White);
