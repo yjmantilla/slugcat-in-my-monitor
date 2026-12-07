@@ -32,6 +32,9 @@ namespace SlugcatLinux.Terrain
         internal double MaxTexture = 0.06;   // fraction of busy pixels allowed along either side
         internal int TextureStep = 10;       // luma step that counts as "busy" along a side
         internal int MergeDistance = 3;      // parallel lines this close are one feature
+        // A floor needs room to stand: this many pixels above a horizontal edge must be flat too.
+        // Rejects text underlines, whose letters sit just above the line.
+        internal int ClearanceAbove = 8;
 
         private byte[] luma = new byte[0];
 
@@ -76,7 +79,8 @@ namespace SlugcatLinux.Terrain
                     {
                         int end = lastStrong + 1;
                         if (end - runStart >= minLength && Flat(horizontal, width, c - 2, runStart, end) &&
-                            Flat(horizontal, width, c + 1, runStart, end))
+                            Flat(horizontal, width, c + 1, runStart, end) &&
+                            (!horizontal || Clear(width, c, runStart, end)))
                             lines.Add(new EdgeLine { Horizontal = horizontal, Position = c, Start = runStart, End = end });
                         runStart = -1;
                     }
@@ -94,6 +98,13 @@ namespace SlugcatLinux.Terrain
             for (int a = start + 1; a < end; a++)
                 if (Math.Abs(At(horizontal, width, a, c) - At(horizontal, width, a - 1, c)) >= TextureStep) busy++;
             return busy <= (end - start) * MaxTexture;
+        }
+
+        private bool Clear(int width, int c, int start, int end)
+        {
+            for (int k = 3; k <= ClearanceAbove && c - k >= 0; k++)
+                if (!Flat(true, width, c - k, start, end)) return false;
+            return true;
         }
 
         // A 1-px rule shows up as two edges (into and out of the line); keep one per feature.

@@ -33,6 +33,13 @@ namespace SlugcatLinux.Platform
         /// <summary>Increments on every layout-relevant event.</summary>
         internal long LayoutStamp => Interlocked.Read(ref layoutStamp);
 
+        /// <summary>
+        /// Bumped on layout changes and window title changes: a hint that what windows show has
+        /// changed (a terminal switching sessions, a browser changing page).
+        /// </summary>
+        internal long ContentStamp => Interlocked.Read(ref contentStamp);
+        private long contentStamp;
+
         /// <summary>Address of the focused window (activewindowv2), 0 when none.</summary>
         internal IntPtr ActiveWindow => new IntPtr(Interlocked.Read(ref activeWindow));
 
@@ -86,7 +93,12 @@ namespace SlugcatLinux.Platform
                 Interlocked.Exchange(ref activeWindow, address.ToInt64());
                 return;
             }
-            if (Array.IndexOf(LayoutEvents, name) >= 0) Interlocked.Increment(ref layoutStamp);
+            if (Array.IndexOf(LayoutEvents, name) >= 0)
+            {
+                Interlocked.Increment(ref layoutStamp);
+                Interlocked.Increment(ref contentStamp);
+            }
+            else if (name == "windowtitlev2") Interlocked.Increment(ref contentStamp);
         }
 
         public void Dispose()

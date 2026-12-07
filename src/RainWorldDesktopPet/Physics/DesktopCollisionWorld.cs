@@ -326,7 +326,7 @@ namespace RainWorldDesktopPet.Physics
                     window.CurrentBounds.Right - 1, window.Label, rightDelta, higherZBounds,
                     window.PreviousBounds, window.CurrentBounds, window.MissingRefreshes);
 #if LINUX_PORT
-                AddInnerFloors(window, topDelta, higherZBounds);
+                AddInnerTerrain(window, topDelta, leftDelta, higherZBounds);
 #endif
                 higherZBounds.Add(window.CurrentBounds);
             }
@@ -399,32 +399,57 @@ namespace RainWorldDesktopPet.Physics
         }
 
 #if LINUX_PORT
-        /// <summary>
-        /// Extra floors inside a window (toolbar bottoms, panel borders, ...) in desktop
-        /// coordinates, for the window with this id and current bounds; null for none. Set by
-        /// the Linux port's edge detector.
-        /// </summary>
-        internal static Func<long, Rectangle, IList<Rectangle>> InnerFloorProvider;
-
-        // Inner floors are WindowTop surfaces of their window: they ride along with it. Each
-        // gets its own id, the window id with the floor's window-relative y in the high bits,
-        // so it stays the same surface across refreshes.
-        private void AddInnerFloors(CachedWindow window, Vec2 topDelta, IList<Rectangle> occluders)
+        /// <summary>Extra terrain inside one window, in desktop coordinates.</summary>
+        internal sealed class InnerTerrain
         {
-            Func<long, Rectangle, IList<Rectangle>> provider = InnerFloorProvider;
+            internal IList<Rectangle> Floors;  // 1 px high: the top is the floor
+            internal IList<Rectangle> Walls;   // 1 px wide: climbable from both sides
+        }
+
+        /// <summary>
+        /// Terrain inside a window (toolbar bottoms, panel borders, ...) for the window with
+        /// this id and current bounds; null for none. Set by the Linux port's edge detector.
+        /// </summary>
+        internal static Func<long, Rectangle, InnerTerrain> InnerTerrainProvider;
+
+        private const long InnerWallIdFlag = 1L << 62;
+
+        // Inner surfaces belong to their window and ride along with it. Each gets its own id:
+        // the window id with the window-relative y (floors) or x (walls, plus a flag bit) above
+        // bit 48, so it stays the same surface across refreshes.
+        private void AddInnerTerrain(CachedWindow window, Vec2 topDelta, Vec2 moveDelta,
+            IList<Rectangle> occluders)
+        {
+            Func<long, Rectangle, InnerTerrain> provider = InnerTerrainProvider;
             if (provider == null || !window.ObservedThisRefresh) return;
-            IList<Rectangle> floors = provider(window.Id, window.CurrentBounds);
-            if (floors == null) return;
-            for (int i = 0; i < floors.Count; i++)
-            {
-                Rectangle floor = floors[i];
-                int localY = floor.Top - window.CurrentBounds.Top;
-                if (localY <= 0 || localY >= 0x7FFF) continue;
-                long id = window.Id | ((long)localY << InnerSurfaceIdShift);
-                AddVisibleHorizontalSurfaces(id, DesktopSurfaceKind.WindowTop, floor, floor.Top,
-                    window.Label, topDelta, occluders, window.PreviousBounds, window.CurrentBounds,
-                    window.MissingRefreshes);
-            }
+            InnerTerrain terrain = provider(window.Id, window.CurrentBounds);
+            if (terrain == null) return;
+            Rectangle bounds = window.CurrentBounds;
+            if (terrain.Floors != null)
+                for (int i = 0; i < terrain.Floors.Count; i++)
+                {
+                    Rectangle floor = terrain.Floors[i];
+                    int localY = floor.Top - bounds.Top;
+                    if (localY <= 0 || localY >= 0x3FFF) continue;
+                    long id = window.Id | ((long)localY << InnerSurfaceIdShift);
+                    AddVisibleHorizontalSurfaces(id, DesktopSurfaceKind.WindowTop, floor, floor.Top,
+                        window.Label, topDelta, occluders, window.PreviousBounds, bounds,
+                        window.MissingRefreshes);
+                }
+            if (terrain.Walls != null)
+                for (int i = 0; i < terrain.Walls.Count; i++)
+                {
+                    Rectangle wall = terrain.Walls[i];
+                    int localX = wall.Left - bounds.Left;
+                    if (localX <= 0 || localX >= 0x3FFF) continue;
+                    long id = window.Id | ((long)localX << InnerSurfaceIdShift) | InnerWallIdFlag;
+                    AddVisibleVerticalSurfaces(id, DesktopSurfaceKind.WindowLeftWall, wall, wall.Left,
+                        window.Label, moveDelta, occluders, window.PreviousBounds, bounds,
+                        window.MissingRefreshes);
+                    AddVisibleVerticalSurfaces(id, DesktopSurfaceKind.WindowRightWall, wall, wall.Left,
+                        window.Label, moveDelta, occluders, window.PreviousBounds, bounds,
+                        window.MissingRefreshes);
+                }
         }
 #endif
 

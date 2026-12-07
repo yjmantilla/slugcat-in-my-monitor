@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
+using RainWorldDesktopPet.Physics;
 using SlugcatLinux.Platform;
 
 namespace SlugcatLinux.Terrain
@@ -25,6 +26,10 @@ namespace SlugcatLinux.Terrain
         private const int MatchDistance = 3;              // device px
         private const double MatchOverlap = 0.7;
         private const int MinFloorLogicalWidth = 60;
+        private const int MinWallLogicalHeight = 40;
+        // Where a wall crosses a floor, cut a doorway this tall above the floor so the slugcat
+        // can walk through on the floor (table columns would otherwise wall it into cells).
+        private const int DoorwayLogicalHeight = 44;
 
         private sealed class Tracked
         {
@@ -32,12 +37,18 @@ namespace SlugcatLinux.Terrain
             internal int Hits, Misses;
         }
 
+        private sealed class Published
+        {
+            internal static readonly Published Empty = new Published { Floors = new Rectangle[0], Walls = new Rectangle[0] };
+            internal Rectangle[] Floors, Walls;
+        }
+
         private sealed class WindowState
         {
             internal Size LogicalSize;
             internal ulong Hash;
             internal readonly List<Tracked> Tracked = new List<Tracked>();
-            internal volatile Rectangle[] LocalFloors = new Rectangle[0]; // window-relative, logical px
+            internal volatile Published Local = Published.Empty; // window-relative, logical px
         }
 
         private readonly ConcurrentDictionary<long, Rectangle> visible = new ConcurrentDictionary<long, Rectangle>();
@@ -49,6 +60,7 @@ namespace SlugcatLinux.Terrain
         private readonly bool showStats;
         private volatile bool stopRequested;
         private long priorityWindow;
+        private long recaptureRequested;
 
         // Stats for --stats.
         private long captures, detections, workTicks;
@@ -70,30 +82,40 @@ namespace SlugcatLinux.Terrain
         }
 
         /// <summary>
-        /// Floors inside this window in desktop px, or null. Called by the collision world on the
-        /// main thread for every window it lays out, which also tells us which windows are visible.
+        /// Floors and walls inside this window in desktop px, or null. Called by the collision
+        /// world on the main thread for every window it lays out, which also tells us which
+        /// windows are visible.
         /// </summary>
-        internal IList<Rectangle> FloorsFor(long windowId, Rectangle bounds)
+        internal DesktopCollisionWorld.InnerTerrain TerrainFor(long windowId, Rectangle bounds)
         {
             visible[windowId] = bounds;
             lastAsked[windowId] = clock.Elapsed.TotalSeconds;
             return Translate(windowId, bounds);
         }
 
-        private IList<Rectangle> Translate(long windowId, Rectangle bounds)
+        private DesktopCollisionWorld.InnerTerrain Translate(long windowId, Rectangle bounds)
         {
             WindowState state;
             if (!states.TryGetValue(windowId, out state) || state.LogicalSize != bounds.Size) return null;
-            Rectangle[] local = state.LocalFloors;
-            if (local.Length == 0) return null;
-            Rectangle[] floors = new Rectangle[local.Length];
+            Published local = state.Local;
+            if (local.Floors.Length == 0 && local.Walls.Length == 0) return null;
+            return new DesktopCollisionWorld.InnerTerrain
+            {
+                Floors = Offset(local.Floors, bounds.Location),
+                Walls = Offset(local.Walls, bounds.Location)
+            };
+        }
+
+        private static Rectangle[] Offset(Rectangle[] local, Point by)
+        {
+            Rectangle[] result = new Rectangle[local.Length];
             for (int i = 0; i < local.Length; i++)
             {
                 Rectangle r = local[i];
-                r.Offset(bounds.Location);
-                floors[i] = r;
+                r.Offset(by);
+                result[i] = r;
             }
-            return floors;
+            return result;
         }
 
         /// <summary>
@@ -104,6 +126,12 @@ namespace SlugcatLinux.Terrain
         {
             get { return Interlocked.Read(ref priorityWindow); }
             set { Interlocked.Exchange(ref priorityWindow, value); }
+        }
+
+        /// <summary>Content probably changed (title or layout event): capture everything soon.</summary>
+        internal void RequestRecapture()
+        {
+            Interlocked.Exchange(ref recaptureRequested, 1);
         }
 
         private void Run()
@@ -119,7 +147,7 @@ namespace SlugcatLinux.Terrain
                     if (capture == null) capture = WindowCapture.Open();
                     if (capture != null)
                     {
-                        if (started >= nextFull)
+                        if (started >= nextFull || Interlocked.Exchange(ref recaptureRequested, 0) == 1)
                         {
                             nextFull = started + PeriodSeconds;
                             CaptureAll(capture, frame, started);
@@ -181,30 +209,38 @@ namespace SlugcatLinux.Terrain
                 lastStatsTime = now;
                 Console.WriteLine($"edges: {captures} captures, {detections} detections, " +
                     $"{workTicks * 1000.0 / Stopwatch.Frequency / captures:0.0} ms/capture avg, " +
-                    $"{CountFloors()} floors in {states.Count} windows");
+                    $"{CountFloors()} floors, {CountWalls()} walls in {states.Count} windows");
             }
         }
 
         private double lastStatsTime;
 
-        /// <summary>All current floors in desktop px (for the debug overlay).</summary>
-        internal List<Rectangle> AllFloors()
+        /// <summary>All current floors and walls in desktop px (for the debug overlay).</summary>
+        internal void CollectAll(List<Rectangle> floors, List<Rectangle> walls)
         {
-            List<Rectangle> all = new List<Rectangle>();
+            floors.Clear();
+            walls.Clear();
             foreach (KeyValuePair<long, WindowState> pair in states)
             {
-                IList<Rectangle> floors;
                 Rectangle bounds;
-                if (visible.TryGetValue(pair.Key, out bounds) && (floors = Translate(pair.Key, bounds)) != null)
-                    all.AddRange(floors);
+                DesktopCollisionWorld.InnerTerrain terrain;
+                if (!visible.TryGetValue(pair.Key, out bounds) || (terrain = Translate(pair.Key, bounds)) == null) continue;
+                floors.AddRange(terrain.Floors);
+                walls.AddRange(terrain.Walls);
             }
-            return all;
+        }
+
+        private int CountWalls()
+        {
+            int n = 0;
+            foreach (WindowState s in states.Values) n += s.Local.Walls.Length;
+            return n;
         }
 
         private int CountFloors()
         {
             int n = 0;
-            foreach (WindowState s in states.Values) n += s.LocalFloors.Length;
+            foreach (WindowState s in states.Values) n += s.Local.Floors.Length;
             return n;
         }
 
@@ -217,7 +253,7 @@ namespace SlugcatLinux.Terrain
                 state.LogicalSize = bounds.Size;
                 state.Tracked.Clear();
                 state.Hash = 0;
-                state.LocalFloors = new Rectangle[0];
+                state.Local = Published.Empty;
             }
 
             ulong hash = Hash(frame);
@@ -240,7 +276,36 @@ namespace SlugcatLinux.Terrain
                 if (width < MinFloorLogicalWidth) continue;
                 floors.Add(new Rectangle(x, (int)Math.Round(t.Line.Position / scale), width, 1));
             }
-            state.LocalFloors = floors.ToArray();
+            List<Rectangle> walls = new List<Rectangle>();
+            foreach (Tracked t in state.Tracked)
+            {
+                if (t.Hits < ConfirmHits || t.Line.Horizontal) continue;
+                int x = (int)Math.Round(t.Line.Position / scale);
+                CarveDoorways(x, (int)Math.Round(t.Line.Start / scale), (int)Math.Round(t.Line.End / scale), floors, walls);
+            }
+            state.Local = new Published { Floors = floors.ToArray(), Walls = walls.ToArray() };
+        }
+
+        // Splits the wall x, [top, bottom) around every floor it crosses and keeps the pieces
+        // that are tall enough to climb.
+        private static void CarveDoorways(int x, int top, int bottom, List<Rectangle> floors, List<Rectangle> walls)
+        {
+            List<(int Start, int End)> pieces = new List<(int, int)> { (top, bottom) };
+            foreach (Rectangle floor in floors)
+            {
+                if (x < floor.Left - 2 || x > floor.Right + 2) continue;
+                int cutStart = floor.Top - DoorwayLogicalHeight, cutEnd = floor.Top + 2;
+                for (int i = pieces.Count - 1; i >= 0; i--)
+                {
+                    var p = pieces[i];
+                    if (cutEnd <= p.Start || cutStart >= p.End) continue;
+                    pieces.RemoveAt(i);
+                    if (cutStart > p.Start) pieces.Add((p.Start, cutStart));
+                    if (cutEnd < p.End) pieces.Add((cutEnd, p.End));
+                }
+            }
+            foreach (var p in pieces)
+                if (p.End - p.Start >= MinWallLogicalHeight) walls.Add(new Rectangle(x, p.Start, 1, p.End - p.Start));
         }
 
         // found == null: the pixels did not change, so every tracked line is seen again.
