@@ -293,6 +293,14 @@ namespace RainWorldDesktopPet.Core
         private long lastPoolStepSerial;
         private readonly int managerId;
 
+#if LINUX_PORT
+        /// <summary>Produces seeking input toward food; false hands control to the direct approach.</summary>
+        internal delegate bool SeekInputProvider(Slugcat slugcat, Vec2 food, out VirtualInput input);
+
+        /// <summary>Set by the Linux port's food quest to route the slugcat through the terrain.</summary>
+        internal static SeekInputProvider SeekNavigator;
+#endif
+
         public DesktopFoodManager()
             : this(Environment.TickCount)
         {
@@ -572,6 +580,16 @@ namespace RainWorldDesktopPet.Core
 
             if (!pool.IsSharedWorld) target.Claim();
             InteractionState = FoodInteractionState.Seeking;
+#if LINUX_PORT
+            // Long-range route to food that is not simply along the current floor.
+            SeekInputProvider navigator = SeekNavigator;
+            VirtualInput routed;
+            if (navigator != null && navigator(slugcat, target.Chunk.Position, out routed))
+            {
+                input = routed;
+                return true;
+            }
+#endif
             Vec2 offset = target.Chunk.Position - slugcat.Center;
             if (Math.Abs(offset.X) > ApproachDistance)
             {

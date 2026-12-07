@@ -79,6 +79,9 @@ namespace SlugcatLinux.Platform
             return true;
         }
 
+        /// <summary>False after a connection error (the capture then has to be reopened).</summary>
+        internal bool IsOpen { get { return ctx != IntPtr.Zero; } }
+
         public void Dispose()
         {
             if (ctx != IntPtr.Zero) sc_close(ctx);

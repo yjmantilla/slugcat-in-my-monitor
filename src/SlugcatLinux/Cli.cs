@@ -17,7 +17,7 @@ namespace SlugcatLinux
         internal static int Run(string[] args)
         {
             string still = null, slugcatName = "white", gamePath = null;
-            bool terrain = true, stats = false, edges = false, edgesDebug = false;
+            bool terrain = true, stats = false, edges = false, edgesDebug = false, foodQuest = false;
             string lizardName = "green";
             double fps = 30.0;
             double seconds = 3.0;
@@ -34,15 +34,18 @@ namespace SlugcatLinux
                     case "--fps": fps = Math.Clamp(double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture), 10.0, 240.0); break;
                     case "--stats": stats = true; break;
                     case "--edges": edges = true; break;
+                    case "--food-quest": foodQuest = true; break;
                     case "--edges-debug": edges = edgesDebug = true; break;
                     case "--list-windows": return ListWindows();
                     case "--list-sprites": return ListSprites(i + 1 < args.Length ? args[i + 1] : "", gamePath);
                     case "--sprite-sheet": return SpriteSheet(Next(args, ref i), Next(args, ref i), gamePath);
                     case "--lizard-poses": return LizardPoses(Next(args, ref i), gamePath);
+                    case "--jump-probe": return JumpProbe();
+                    case "--food-quest-sim": return SlugcatLinux.Navigation.FoodQuest.Simulate(RainWorldDesktopPet.Creature.SlugcatId.White);
                     case "--capture-window": { string address = Next(args, ref i); return CaptureWindow(address, Next(args, ref i)); }
                     case "--detect-edges": { string input = Next(args, ref i); return DetectEdges(input, Next(args, ref i)); }
                     default:
-                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--edges] [--edges-debug] [--lizard green|pink|blue|white|none] [--fps 30] [--stats] [--list-windows] [--list-sprites [filter]] [--render-still out.png [--seconds 3]]");
+                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--edges] [--edges-debug] [--food-quest] [--lizard green|pink|blue|white|none] [--fps 30] [--stats] [--list-windows] [--list-sprites [filter]] [--render-still out.png [--seconds 3]]");
                         return 2;
                 }
             }
@@ -67,7 +70,7 @@ namespace SlugcatLinux
                 Console.Error.WriteLine("Unknown slugcat: " + slugcatName);
                 return 2;
             }
-            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats, breed, edges, edgesDebug);
+            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats, breed, edges, edgesDebug, foodQuest);
         }
 
         // Names of the atlas elements loaded from the game, optionally filtered (case-insensitive substring).
@@ -131,6 +134,23 @@ namespace SlugcatLinux
         }
 
         // Dev aid: each breed drawn facing left and right in a fixed straight pose, jaw closed and open.
+        // Dev aid: print the measured jump envelope.
+        private static int JumpProbe()
+        {
+            SlugcatLinux.Navigation.JumpEnvelope e = SlugcatLinux.Navigation.JumpEnvelope.Measure(RainWorldDesktopPet.Creature.SlugcatId.White);
+            Console.WriteLine("max rise " + e.MaxRise.ToString("0.0") + " sim units (" +
+                DesktopWorldTransform.ToDesktopLength(e.MaxRise).ToString("0") + " desktop px)");
+            foreach (var t in e.Trajectories)
+            {
+                if (t.Direction < 0) continue;
+                double dx;
+                int tick;
+                string back = t.DescendingCrossing(0, out dx, out tick) ? $"back at take-off height dx {dx,6:0.0} tick {tick}" : "";
+                Console.WriteLine($"  {t,-28} rise {t.MaxRise,5:0.0}  ground {t.GroundMinDx,6:0.0}..{t.GroundMaxDx,5:0.0}  {back}");
+            }
+            return 0;
+        }
+
         // Dev aid: capture one window by Hyprland address (or "active") to a PNG.
         private static int CaptureWindow(string address, string outputPath)
         {

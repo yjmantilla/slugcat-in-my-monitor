@@ -145,6 +145,12 @@ namespace SlugcatLinux.Terrain
                 while (!stopRequested)
                 {
                     double started = clock.Elapsed.TotalSeconds;
+                    if (capture != null && !capture.IsOpen)
+                    {
+                        // The compositor closed the export connection (protocol error); reconnect.
+                        capture = null;
+                        Console.WriteLine("edge terrain: capture connection lost, reconnecting");
+                    }
                     if (capture == null) capture = WindowCapture.Open();
                     if (capture != null)
                     {

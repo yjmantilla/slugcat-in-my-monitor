@@ -67,6 +67,8 @@ namespace SlugcatLinux
         private readonly List<Rectangle> debugFloors = new List<Rectangle>();
         private readonly List<Rectangle> debugWalls = new List<Rectangle>();
         private double nextDebugFloors;
+        // --food-quest (issue #8).
+        private SlugcatLinux.Navigation.FoodQuest foodQuest;
 
         private OverlayRunner(WaylandOverlay overlay, GameLoop loop, double framesPerSecond, bool showStats)
         {
@@ -77,7 +79,7 @@ namespace SlugcatLinux
         }
 
         internal static int Run(RainWorldInstallation installation, RainWorldDesktopPet.Creature.SlugcatId id, bool terrain,
-            double framesPerSecond, bool showStats, SlugcatLinux.Creatures.LizardBreed lizardBreed, bool edges, bool edgesDebug)
+            double framesPerSecond, bool showStats, SlugcatLinux.Creatures.LizardBreed lizardBreed, bool edges, bool edgesDebug, bool foodQuest)
         {
             WaylandOverlay overlay = WaylandOverlay.Open("slugcat");
             if (overlay == null)
@@ -105,6 +107,11 @@ namespace SlugcatLinux
                 if (edgeTerrain != null) DesktopCollisionWorld.InnerTerrainProvider = edgeTerrain.TerrainFor;
                 runner.edgeTerrain = edgeTerrain;
                 if (edgesDebug) runner.debugEdges = edgeTerrain;
+                if (foodQuest)
+                {
+                    runner.foodQuest = SlugcatLinux.Navigation.FoodQuest.Start(id, true);
+                    Console.WriteLine("Food quest: on (a fruit appears somewhere; the slugcat goes for it).");
+                }
                 try
                 {
                     using (runner.events = terrain ? HyprlandEvents.Start() : null)
@@ -113,6 +120,7 @@ namespace SlugcatLinux
                 finally
                 {
                     DesktopCollisionWorld.InnerTerrainProvider = null;
+                    if (runner.foodQuest != null) runner.foodQuest.Stop();
                     if (edgeTerrain != null) edgeTerrain.Dispose();
                     if (runner.lizardRenderer != null) runner.lizardRenderer.Dispose();
                 }
@@ -179,6 +187,7 @@ namespace SlugcatLinux
                     debugEdges.CollectAll(debugFloors, debugWalls);
                     nextDebugFloors = now + 0.5;
                 }
+                if (foodQuest != null) foodQuest.Update(loop, now);
                 loop.Advance(IntPtr.Zero);
                 if (lizard != null)
                 {
@@ -429,6 +438,13 @@ namespace SlugcatLinux
             foreach (Rectangle wall in debugWalls)
                 if (wall.IntersectsWith(monitorBounds))
                     content = RectangleF.Union(content, RectangleF.FromLTRB(wall.Left - 2, wall.Top, wall.Right + 2, wall.Bottom));
+            foreach (DesktopFood food in loop.Foods.Foods)
+            {
+                if (!food.IsActive) continue;
+                Vec2 at = DesktopWorldTransform.ToDesktop(food.Chunk.Position);
+                RectangleF foodBounds = new RectangleF((float)at.X - 40, (float)at.Y - 40, 80, 80);
+                if (foodBounds.IntersectsWith(monitorBounds)) content = RectangleF.Union(content, foodBounds);
+            }
             if (lizard != null)
             {
                 RectangleF lizardBounds = lizard.DesktopBounds();
@@ -476,8 +492,12 @@ namespace SlugcatLinux
                                     wall.Left - monitorBounds.X, wall.Bottom - monitorBounds.Y);
                     // The lizard walks behind the slugcat.
                     if (lizard != null) lizardRenderer.Render(g, lizard, monitorBounds.Location);
-                    loop.Renderer.Render(g, pose, new RenderSpace(monitorBounds), false, loop.World,
+                    RenderSpace space = new RenderSpace(monitorBounds);
+                    // Food lying around goes behind the slugcat, food in its hand in front.
+                    loop.Renderer.RenderFoods(g, loop.Foods, space, pose, false);
+                    loop.Renderer.Render(g, pose, space, false, loop.World,
                         loop.Slugcat, loop.AI, loop.AssetStatus, loop.SelectedSlugcat);
+                    loop.Renderer.RenderFoods(g, loop.Foods, space, pose, true);
                     renderTicks += Stopwatch.GetTimestamp() - t0;
                     if (commandMenu.IsVisible) commandMenu.Render(g, monitorBounds);
                     if (showStats && ++renderFrames % 600 == 0)
