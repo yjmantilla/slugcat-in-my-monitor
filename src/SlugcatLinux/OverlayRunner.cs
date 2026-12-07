@@ -56,6 +56,10 @@ namespace SlugcatLinux
 
         private readonly double framesPerSecond;
         private readonly bool showStats;
+        // Optional companion creature (rough, see issue #6 for the game-faithful pass).
+        private SlugcatLinux.Creatures.Lizard lizard;
+        private SlugcatLinux.Creatures.LizardRenderer lizardRenderer;
+        private double lastLizardTime;
 
         private OverlayRunner(WaylandOverlay overlay, GameLoop loop, double framesPerSecond, bool showStats)
         {
@@ -66,7 +70,7 @@ namespace SlugcatLinux
         }
 
         internal static int Run(RainWorldInstallation installation, RainWorldDesktopPet.Creature.SlugcatId id, bool terrain,
-            double framesPerSecond, bool showStats)
+            double framesPerSecond, bool showStats, SlugcatLinux.Creatures.LizardBreed lizardBreed)
         {
             WaylandOverlay overlay = WaylandOverlay.Open("slugcat");
             if (overlay == null)
@@ -81,12 +85,42 @@ namespace SlugcatLinux
                 GameLoop loop = new GameLoop(IntPtr.Zero, installation, id, 0, null);
                 Console.WriteLine("Assets: " + loop.AssetStatus);
                 OverlayRunner runner = new OverlayRunner(overlay, loop, framesPerSecond, showStats);
+                if (lizardBreed != null) runner.CreateLizard(installation, lizardBreed);
                 // Exact pointer from Wayland while it is over the overlay, Hyprland IPC otherwise.
                 MouseTracker.CursorSource = () => runner.pointerInside ? runner.pointerDesktop : MouseTracker.QueryHyprland();
                 Console.CancelKeyPress += (s, e) => { e.Cancel = true; runner.stopRequested = true; };
-                using (runner.events = terrain ? HyprlandEvents.Start() : null)
-                    return runner.Loop();
+                try
+                {
+                    using (runner.events = terrain ? HyprlandEvents.Start() : null)
+                        return runner.Loop();
+                }
+                finally
+                {
+                    if (runner.lizardRenderer != null) runner.lizardRenderer.Dispose();
+                }
             }
+        }
+
+        private void CreateLizard(RainWorldInstallation installation, SlugcatLinux.Creatures.LizardBreed breed)
+        {
+            RainWorldAtlasSet atlas = new RainWorldAssetLoader(installation).TryLoadPlayerAtlas();
+            if (atlas == null)
+            {
+                Console.Error.WriteLine("Lizard disabled: could not load the game's sprite atlas.");
+                return;
+            }
+            // Drop it in from the upper part of the primary screen, away from the slugcat.
+            Vec2 pet = DesktopWorldTransform.ToDesktop(loop.Slugcat.Center);
+            IList<MonitorInfo> monitors = MonitorManager.GetMonitors();
+            if (monitors.Count == 0) return;
+            Rectangle screen = monitors[0].Bounds;
+            foreach (MonitorInfo m in monitors)
+                if (m.Bounds.Contains((int)pet.X, (int)pet.Y)) screen = m.Bounds;
+            double x = pet.X < screen.X + screen.Width * 0.5 ? screen.X + screen.Width * 0.75 : screen.X + screen.Width * 0.25;
+            lizard = new SlugcatLinux.Creatures.Lizard(breed,
+                DesktopWorldTransform.ToSimulation(new Vec2(x, screen.Y + screen.Height * 0.3)), Environment.TickCount);
+            lizardRenderer = new SlugcatLinux.Creatures.LizardRenderer(atlas);
+            lastLizardTime = clock.Elapsed.TotalSeconds;
         }
 
         private int Loop()
@@ -116,6 +150,11 @@ namespace SlugcatLinux
 
                 if (events != null) TrackWindows(now);
                 loop.Advance(IntPtr.Zero);
+                if (lizard != null)
+                {
+                    lizard.Advance(Math.Min(0.25, now - lastLizardTime), loop.World, loop.Slugcat.Center);
+                    lastLizardTime = now;
+                }
                 UpdateCommandMenu();
                 SlugcatPose pose = loop.BuildPose();
                 foreach (OutputState output in outputs.Values)
@@ -348,6 +387,11 @@ namespace SlugcatLinux
             RectangleF content = pose.GraphicsBounds;
             content.Inflate(BoundsPadding, BoundsPadding);
             if (commandMenu.IsVisible) content = RectangleF.Union(content, commandMenu.GetRenderBounds());
+            if (lizard != null)
+            {
+                RectangleF lizardBounds = lizard.DesktopBounds();
+                if (lizardBounds.IntersectsWith(monitorBounds)) content = RectangleF.Union(content, lizardBounds);
+            }
             RectangleF local = RectangleF.Intersect(content, monitorBounds);
             bool visible = local.Width > 0 && local.Height > 0;
             if (!visible && output.LastDamage.IsEmpty) return false; // nothing to draw or erase
@@ -378,6 +422,8 @@ namespace SlugcatLinux
                     g.ClipDevice(device);
                     g.SetBaseTransform(scale);
                     long t0 = Stopwatch.GetTimestamp();
+                    // The lizard walks behind the slugcat.
+                    if (lizard != null) lizardRenderer.Render(g, lizard, monitorBounds.Location);
                     loop.Renderer.Render(g, pose, new RenderSpace(monitorBounds), false, loop.World,
                         loop.Slugcat, loop.AI, loop.AssetStatus, loop.SelectedSlugcat);
                     renderTicks += Stopwatch.GetTimestamp() - t0;

@@ -119,6 +119,7 @@ namespace RainWorldDesktopPet.RainWorld
         }
 
         public int AtlasCount { get { return shared.Atlases.Count; } }
+        public IEnumerable<string> SpriteNames { get { return shared.Sprites.Keys; } }
 
         public RainWorldAtlasSet CreateSharedView()
         {

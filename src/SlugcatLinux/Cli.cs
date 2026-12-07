@@ -17,6 +17,7 @@ namespace SlugcatLinux
         {
             string still = null, slugcatName = "white", gamePath = null;
             bool terrain = true, stats = false;
+            string lizardName = "green";
             double fps = 30.0;
             double seconds = 3.0;
             for (int i = 0; i < args.Length; i++)
@@ -28,15 +29,26 @@ namespace SlugcatLinux
                     case "--seconds": seconds = double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture); break;
                     case "--game": gamePath = Next(args, ref i); break;
                     case "--no-terrain": terrain = false; break;
+                    case "--lizard": lizardName = Next(args, ref i); break;
                     case "--fps": fps = Math.Clamp(double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture), 10.0, 240.0); break;
                     case "--stats": stats = true; break;
                     case "--list-windows": return ListWindows();
+                    case "--list-sprites": return ListSprites(i + 1 < args.Length ? args[i + 1] : "", gamePath);
+                    case "--sprite-sheet": return SpriteSheet(Next(args, ref i), Next(args, ref i), gamePath);
+                    case "--lizard-poses": return LizardPoses(Next(args, ref i), gamePath);
                     default:
-                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--fps 30] [--stats] [--list-windows] [--render-still out.png [--seconds 3]]");
+                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--no-terrain] [--lizard green|pink|blue|white|none] [--fps 30] [--stats] [--list-windows] [--list-sprites [filter]] [--render-still out.png [--seconds 3]]");
                         return 2;
                 }
             }
-            if (still != null) return RenderStill(still, slugcatName, seconds, gamePath);
+            SlugcatLinux.Creatures.LizardBreed breed = null;
+            if (!string.Equals(lizardName, "none", StringComparison.OrdinalIgnoreCase) &&
+                !SlugcatLinux.Creatures.LizardBreed.TryParse(lizardName, out breed))
+            {
+                Console.Error.WriteLine("Unknown lizard: " + lizardName + " (green, pink, blue, white or none)");
+                return 2;
+            }
+            if (still != null) return RenderStill(still, slugcatName, seconds, gamePath, breed);
 
             RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
             if (installation == null)
@@ -50,7 +62,98 @@ namespace SlugcatLinux
                 Console.Error.WriteLine("Unknown slugcat: " + slugcatName);
                 return 2;
             }
-            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats);
+            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats, breed);
+        }
+
+        // Names of the atlas elements loaded from the game, optionally filtered (case-insensitive substring).
+        private static int ListSprites(string filter, string gamePath)
+        {
+            RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
+            if (installation == null) { Console.Error.WriteLine("Rain World not found."); return 1; }
+            RainWorldAtlasSet atlases = new RainWorldAssetLoader(installation).TryLoadPlayerAtlas();
+            if (atlases == null) { Console.Error.WriteLine("No atlas loaded."); return 1; }
+            List<string> names = new List<string>(atlases.SpriteNames);
+            names.Sort(StringComparer.Ordinal);
+            foreach (string name in names)
+            {
+                if (filter.Length > 0 && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                AtlasSprite sprite;
+                atlases.TryGet(name, out sprite);
+                AtlasElement e = sprite.Element;
+                Console.WriteLine(name + "  frame " + e.Frame.Width + "x" + e.Frame.Height + " trim@" + e.SpriteSource.X + "," +
+                    e.SpriteSource.Y + " source " + e.SourceSize.Width + "x" + e.SourceSize.Height);
+            }
+            return 0;
+        }
+
+        // Dev aid: draw every atlas element whose name contains the filter into a labelled grid (white on dark).
+        private static int SpriteSheet(string filter, string outPath, string gamePath)
+        {
+            RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
+            RainWorldAtlasSet atlases = installation == null ? null : new RainWorldAssetLoader(installation).TryLoadPlayerAtlas();
+            if (atlases == null) { Console.Error.WriteLine("No atlas loaded."); return 1; }
+            List<string> names = new List<string>();
+            foreach (string name in atlases.SpriteNames)
+                if (!name.EndsWith(".png") && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0) names.Add(name);
+            names.Sort(StringComparer.Ordinal);
+            const int cell = 96, columns = 10, zoom = 2;
+            int rows = (names.Count + columns - 1) / columns;
+            using (Bitmap sheet = new Bitmap(columns * cell, Math.Max(1, rows) * cell, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(sheet))
+            using (Font font = new Font("DejaVu Sans", 7, FontStyle.Regular, GraphicsUnit.Point))
+            using (SolidBrush text = new SolidBrush(Color.FromArgb(255, 160, 200, 255)))
+            {
+                g.Clear(Color.FromArgb(255, 30, 30, 36));
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                for (int n = 0; n < names.Count; n++)
+                {
+                    AtlasSprite sprite;
+                    atlases.TryGet(names[n], out sprite);
+                    AtlasElement e = sprite.Element;
+                    int x0 = (n % columns) * cell, y0 = (n / columns) * cell;
+                    float w = e.Frame.Width * zoom, h = e.Frame.Height * zoom;
+                    float fit = Math.Min(1f, Math.Min((cell - 4) / w, (cell - 16) / h));
+                    w *= fit; h *= fit;
+                    float dx = x0 + (cell - w) / 2, dy = y0 + 2 + (cell - 16 - h) / 2;
+                    g.DrawImage(sprite.Atlas.Image, new[] { new PointF(dx, dy), new PointF(dx + w, dy), new PointF(dx, dy + h) },
+                        new RectangleF(e.Frame.X, e.Frame.Y, e.Frame.Width, e.Frame.Height), GraphicsUnit.Pixel);
+                    g.DrawString(names[n].Replace("Lizard", "L"), font, text, new PointF(x0 + 2, y0 + cell - 13));
+                }
+                sheet.SavePng(outPath);
+            }
+            Console.WriteLine(names.Count + " sprites -> " + outPath);
+            return 0;
+        }
+
+        // Dev aid: each breed drawn facing left and right in a fixed straight pose, jaw closed and open.
+        private static int LizardPoses(string outPath, string gamePath)
+        {
+            RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
+            RainWorldAtlasSet atlas = installation == null ? null : new RainWorldAssetLoader(installation).TryLoadPlayerAtlas();
+            if (atlas == null) { Console.Error.WriteLine("No atlas loaded."); return 1; }
+            string[] breeds = { "green", "pink", "blue", "white" };
+            const int cellW = 400, cellH = 170;
+            using (Bitmap sheet = new Bitmap(cellW * 2, cellH * breeds.Length, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(sheet))
+            using (SlugcatLinux.Creatures.LizardRenderer renderer = new SlugcatLinux.Creatures.LizardRenderer(atlas))
+            {
+                g.Clear(Color.FromArgb(255, 70, 72, 80));
+                for (int row = 0; row < breeds.Length; row++)
+                    for (int col = 0; col < 2; col++)
+                    {
+                        SlugcatLinux.Creatures.LizardBreed breed;
+                        SlugcatLinux.Creatures.LizardBreed.TryParse(breeds[row], out breed);
+                        int dir = col == 0 ? -1 : 1;
+                        double floorY = DesktopWorldTransform.ToSimulationLength(row * cellH + cellH - 20);
+                        double headX = DesktopWorldTransform.ToSimulationLength(col * cellW + (dir > 0 ? cellW - 70 : 70));
+                        SlugcatLinux.Creatures.Lizard lizard = SlugcatLinux.Creatures.Lizard.CreatePosed(breed, dir,
+                            new Vec2(headX, floorY), row % 2 == 1 ? 1.0 : 0.0);
+                        renderer.Render(g, lizard, Point.Empty);
+                    }
+                sheet.SavePng(outPath);
+            }
+            Console.WriteLine("Wrote " + outPath);
+            return 0;
         }
 
         // What the pet treats as terrain right now: monitors (work areas) and visible windows, top-most first.
@@ -71,7 +174,8 @@ namespace SlugcatLinux
         }
 
         // Simulate the pet for a while on a virtual 800x400 "monitor" (no real windows), then draw one frame.
-        private static int RenderStill(string outPath, string slugcatName, double seconds, string gamePath)
+        private static int RenderStill(string outPath, string slugcatName, double seconds, string gamePath,
+            SlugcatLinux.Creatures.LizardBreed breed)
         {
             RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
             if (installation == null)
@@ -95,10 +199,17 @@ namespace SlugcatLinux
 
             GameLoop loop = new GameLoop(IntPtr.Zero, installation, id, 0, null);
             Console.WriteLine("Assets: " + loop.AssetStatus);
+            SlugcatLinux.Creatures.Lizard lizard = breed == null ? null : new SlugcatLinux.Creatures.Lizard(breed,
+                DesktopWorldTransform.ToSimulation(new Vec2(desk.Width * (Environment.GetEnvironmentVariable("SLUGCAT_LIZARD_X") is string lx ? double.Parse(lx, System.Globalization.CultureInfo.InvariantCulture) : 0.65), desk.Height * 0.5)), 1234);
+            RainWorldAtlasSet lizardAtlas = lizard == null ? null : new RainWorldAssetLoader(installation).TryLoadPlayerAtlas();
             Stopwatch clock = Stopwatch.StartNew();
+            double last = 0;
             while (clock.Elapsed.TotalSeconds < seconds)
             {
                 loop.Advance(IntPtr.Zero);
+                double now = clock.Elapsed.TotalSeconds;
+                if (lizard != null) lizard.Advance(now - last, loop.World, loop.Slugcat.Center);
+                last = now;
                 Thread.Sleep(8);
             }
 
@@ -107,11 +218,15 @@ namespace SlugcatLinux
             using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(frame))
             {
                 g.Clear(Color.FromArgb(255, 32, 34, 40));
+                if (lizard != null && lizardAtlas != null)
+                    using (SlugcatLinux.Creatures.LizardRenderer lizardRenderer = new SlugcatLinux.Creatures.LizardRenderer(lizardAtlas))
+                        lizardRenderer.Render(g, lizard, desk.Location);
                 loop.Renderer.Render(g, pose, new RenderSpace(desk), false, loop.World,
                     loop.Slugcat, loop.AI, loop.AssetStatus, loop.SelectedSlugcat);
                 frame.SavePng(outPath);
             }
-            Console.WriteLine("Wrote " + outPath + " (slugcat at " + loop.Slugcat.Center + ")");
+            Console.WriteLine("Wrote " + outPath + " (slugcat at " + loop.Slugcat.Center +
+                (lizard != null ? ", lizard head at " + lizard.Head + " " + lizard.Mode : "") + ")");
             return 0;
         }
     }
