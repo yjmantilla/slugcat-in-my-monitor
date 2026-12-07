@@ -28,4 +28,11 @@
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.1" />
   </ItemGroup>
+  <!-- libslugoverlay.so: the small C Wayland layer-shell helper (native/slugoverlay.c). -->
+  <Target Name="BuildSlugOverlay" BeforeTargets="BeforeBuild">
+    <Exec Command="make -s -C native" />
+    <ItemGroup>
+      <None Include="native/build/libslugoverlay.so" CopyToOutputDirectory="PreserveNewest" Link="libslugoverlay.so" />
+    </ItemGroup>
+  </Target>
 </Project>

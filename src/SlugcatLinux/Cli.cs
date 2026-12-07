@@ -16,6 +16,8 @@ namespace SlugcatLinux
         internal static int Run(string[] args)
         {
             string still = null, slugcatName = "white", gamePath = null;
+            bool terrain = false, stats = false;
+            double fps = 60.0;
             double seconds = 3.0;
             for (int i = 0; i < args.Length; i++)
             {
@@ -25,17 +27,29 @@ namespace SlugcatLinux
                     case "--slugcat": slugcatName = Next(args, ref i); break;
                     case "--seconds": seconds = double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture); break;
                     case "--game": gamePath = Next(args, ref i); break;
+                    case "--terrain": terrain = true; break;
+                    case "--fps": fps = Math.Clamp(double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture), 10.0, 240.0); break;
+                    case "--stats": stats = true; break;
                     default:
-                        Console.Error.WriteLine("usage: slugcat-linux --render-still out.png [--slugcat white|yellow|red|...] [--seconds 3] [--game <Rain World dir>]");
+                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--terrain] [--fps 60] [--stats] [--render-still out.png [--seconds 3]]");
                         return 2;
                 }
             }
-            if (still == null)
+            if (still != null) return RenderStill(still, slugcatName, seconds, gamePath);
+
+            RainWorldInstallation installation = new RainWorldLocator().Locate(gamePath);
+            if (installation == null)
             {
-                Console.Error.WriteLine("Only --render-still is implemented yet (stage 1 of the Linux port).");
+                Console.Error.WriteLine("Rain World not found. Pass --game or set RAIN_WORLD_PATH.");
+                return 1;
+            }
+            SlugcatId overlayId;
+            if (!SlugcatProfiles.TryParse(slugcatName, out overlayId))
+            {
+                Console.Error.WriteLine("Unknown slugcat: " + slugcatName);
                 return 2;
             }
-            return RenderStill(still, slugcatName, seconds, gamePath);
+            return OverlayRunner.Run(installation, overlayId, terrain, fps, stats);
         }
 
         private static string Next(string[] args, ref int i)

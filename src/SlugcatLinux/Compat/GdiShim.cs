@@ -87,6 +87,18 @@ namespace System.Drawing
             PixelFormat = format;
         }
 
+        /// <summary>Linux-port helper: a bitmap over foreign premultiplied BGRA memory (not owned).</summary>
+        public static Bitmap FromPixels(IntPtr pixels, int width, int height, int stride)
+        {
+            Bitmap bitmap = new Bitmap();
+            bitmap.Pixels = new SKBitmap();
+            bitmap.Pixels.InstallPixels(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul), pixels, stride);
+            bitmap.PixelFormat = PixelFormat.Format32bppPArgb;
+            return bitmap;
+        }
+
+        private Bitmap() { }
+
         public Bitmap(Image original)
         {
             Pixels = original.Pixels.Copy();
@@ -251,10 +263,49 @@ namespace System.Drawing
         public CompositingMode CompositingMode { get; set; } = CompositingMode.SourceOver;
         public CompositingQuality CompositingQuality { get; set; }
 
+        // Linux-port extension: a device transform under everything GDI code sets (logical -> buffer
+        // pixels for fractional scaling). Transform get/set stay relative to it, like GDI's world
+        // transform is relative to the device.
+        private SKMatrix baseMatrix = SKMatrix.Identity;
+
+        internal void SetBaseTransform(float scale)
+        {
+            baseMatrix = SKMatrix.CreateScale(scale, scale);
+            canvas.SetMatrix(baseMatrix);
+        }
+
+        /// <summary>Clear a rectangle in device (buffer) pixels to transparent, ignoring transforms.</summary>
+        internal void ClearDeviceRect(Rectangle rect)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0) return;
+            int save = canvas.Save();
+            canvas.ResetMatrix();
+            canvas.ClipRect(SKRect.Create(rect.X, rect.Y, rect.Width, rect.Height), SKClipOperation.Intersect, false);
+            canvas.Clear(SKColors.Transparent);
+            canvas.RestoreToCount(save);
+            Touch();
+        }
+
+        /// <summary>Restrict all further drawing to a rectangle in device (buffer) pixels.</summary>
+        internal void ClipDevice(Rectangle rect)
+        {
+            SKMatrix current = canvas.TotalMatrix;
+            canvas.ResetMatrix();
+            canvas.ClipRect(SKRect.Create(rect.X, rect.Y, rect.Width, rect.Height), SKClipOperation.Intersect, false);
+            canvas.SetMatrix(current);
+        }
+
         public Matrix Transform
         {
-            get => new Matrix(canvas.TotalMatrix);
-            set => canvas.SetMatrix(value.ToSk());
+            get
+            {
+                SKMatrix inverse;
+                SKMatrix total = canvas.TotalMatrix;
+                return baseMatrix.TryInvert(out inverse)
+                    ? new Matrix(SKMatrix.Concat(inverse, total))
+                    : new Matrix(total);
+            }
+            set => canvas.SetMatrix(SKMatrix.Concat(baseMatrix, value.ToSk()));
         }
 
         public GraphicsState Save() => new GraphicsState(canvas.Save());
@@ -432,8 +483,7 @@ namespace System.Drawing
         {
             SKPaint paint = new SKPaint { IsAntialias = Antialias };
             if (CompositingMode == CompositingMode.SourceCopy) paint.BlendMode = SKBlendMode.Src;
-            if (attributes != null && attributes.Matrix != null)
-                paint.ColorFilter = SKColorFilter.CreateColorMatrix(attributes.Matrix.ToSkRowMajor4x5());
+            if (attributes != null) paint.ColorFilter = attributes.Filter;
             return paint;
         }
 
@@ -624,10 +674,31 @@ namespace System.Drawing.Imaging
     public sealed class ImageAttributes : IDisposable
     {
         internal ColorMatrix Matrix;
+        private SKColorFilter filter;
+
+        // Built once per attributes object; the renderer caches attributes per tint.
+        // Note: like GDI, a ColorMatrix edited after SetColorMatrix is not picked up.
+        internal SKColorFilter Filter
+        {
+            get
+            {
+                if (filter == null && Matrix != null)
+                    filter = SKColorFilter.CreateColorMatrix(Matrix.ToSkRowMajor4x5());
+                return filter;
+            }
+        }
 
         public void SetColorMatrix(ColorMatrix newColorMatrix, ColorMatrixFlag mode, ColorAdjustType type)
-            => Matrix = newColorMatrix;
+        {
+            Matrix = newColorMatrix;
+            filter?.Dispose();
+            filter = null;
+        }
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            filter?.Dispose();
+            filter = null;
+        }
     }
 }
