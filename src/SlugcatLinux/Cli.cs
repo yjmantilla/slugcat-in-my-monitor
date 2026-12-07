@@ -225,6 +225,9 @@ namespace SlugcatLinux
                     loop.Slugcat, loop.AI, loop.AssetStatus, loop.SelectedSlugcat);
                 frame.SavePng(outPath);
             }
+            if (lizard != null && Environment.GetEnvironmentVariable("SLUGCAT_LIZARD_DUMP") != null)
+                for (int k = 0; k < SlugcatLinux.Creatures.Lizard.PointCount; k++)
+                    Console.WriteLine("  p" + k + " " + lizard.Points[k] + " dir " + lizard.Direction);
             Console.WriteLine("Wrote " + outPath + " (slugcat at " + loop.Slugcat.Center +
                 (lizard != null ? ", lizard head at " + lizard.Head + " " + lizard.Mode : "") + ")");
             return 0;

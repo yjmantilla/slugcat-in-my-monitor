@@ -46,7 +46,10 @@ namespace SlugcatLinux.Creatures
             foreach (Lizard.Foot f in lizard.Feet)
                 if (f.Near) DrawLeg(g, lizard, f, origin, alpha, scale, nearLeg);
 
-            DrawHead(g, lizard, origin, alpha, scale, dir);
+            // Face the way the neck actually points; mid-turn that lags the walking direction.
+            double neckDx = PointAt(lizard, 0, origin, alpha).X - PointAt(lizard, 1, origin, alpha).X;
+            int facing = Math.Abs(neckDx) > 1.0 ? Math.Sign(neckDx) : dir;
+            DrawHead(g, lizard, origin, alpha, scale, facing);
         }
 
         private Vec2 ToLocal(Vec2 simulation, Point origin)
@@ -142,16 +145,20 @@ namespace SlugcatLinux.Creatures
             Vec2 along = head - neck;
             if (along.Length < 0.001) along = new Vec2(dir, 0);
             along /= along.Length;
-            if (look.Length > 0.001) along = (along * 0.6 + look / look.Length * 0.4);
+            if (look.Length > 0.001) along = along * 0.75 + look / look.Length * 0.25;
+            // Keep the head roughly level: a lizard on the ground tilts its head a little toward
+            // what it looks at, it does not point it at the sky.
+            const double maxPitch = 25.0 * Math.PI / 180.0;
+            double pitch = MathUtil.Clamp(Math.Atan2(along.Y, Math.Abs(along.X)), -maxPitch, maxPitch);
+            along = new Vec2(dir * Math.Cos(pitch), Math.Sin(pitch));
             double heading = Math.Atan2(along.X, -along.Y) * 180.0 / Math.PI + 180.0; // the snout is the sprite's bottom edge
             double jaw = lizard.PreviousJawOpen + (lizard.JawOpen - lizard.PreviousJawOpen) * alpha;
             int type = lizard.Breed.HeadGraphic;
             // Mirror the profile so the jaw stays below the head whichever way the lizard faces.
             double flip = dir > 0 ? 1 : -1;
 
-            // Turn frame: 0 = profile .. 3 = seen from above. Use profile on floors, a little turned
-            // while looking strongly up or down.
-            int turn = Math.Abs(along.Y) > 0.6 ? 1 : 0;
+            // Turn frame: 0 = profile .. 3 = seen from above. Walking on floors it stays in profile.
+            int turn = 0;
             Color headColor = lizard.Breed.Head;
             Color jawColor = Shade(headColor, 0.8);
             Color eyeColor = Color.FromArgb(255, 12, 12, 14);

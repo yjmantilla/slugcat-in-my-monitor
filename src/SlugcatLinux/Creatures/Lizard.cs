@@ -133,9 +133,7 @@ namespace SlugcatLinux.Creatures
             for (int i = 0; i < PointCount; i++)
             {
                 if (i > 0) x -= direction * lizard.segmentLength[i];
-                bool tail = i >= SpineCount;
-                double y = tail ? floorY - lizard.Radii[i] * (1.0 - (i - SpineCount) / (double)TailCount) - 0.5
-                                : floorY - lizard.Radii[i] - lizard.LegLength * StanceHeight;
+                double y = floorY - lizard.Radii[i] - lizard.LegLength * StanceHeight * TailLift(i);
                 lizard.Points[i] = lizard.PreviousPoints[i] = new Vec2(x, y);
             }
             foreach (Foot f in lizard.Feet)
@@ -207,6 +205,7 @@ namespace SlugcatLinux.Creatures
         private void Think(Vec2? slugcat)
         {
             stateTimer -= SimulationConstants.LogicStepSeconds;
+            turnCooldown -= SimulationConstants.LogicStepSeconds;
             double jawTarget = 0.0;
             Vec2 forward = Head + new Vec2(Direction * 80, 0);
             LookTarget = Vec2.Lerp(LookTarget, forward, 0.05);
@@ -220,7 +219,10 @@ namespace SlugcatLinux.Creatures
                     // Interested: turn towards the slugcat and get closer; snap the jaw when near.
                     int towards = toPet.X >= 0 ? 1 : -1;
                     if (Mode == State.Idle && distance > 50 && random.NextDouble() < 0.04) { Mode = State.Walk; stateTimer = 2.0; }
-                    if (Mode == State.Walk && towards != Direction && Math.Abs(toPet.X) > 30 && random.NextDouble() < 0.03) Direction = towards;
+                    if (Mode == State.Walk && towards != Direction && Math.Abs(toPet.X) > 30 && turnCooldown <= 0 && random.NextDouble() < 0.05)
+                        TurnAround();
+                    // Close and facing it: stop and snap rather than walking past.
+                    if (Mode == State.Walk && towards == Direction && distance < 60) { Mode = State.Idle; stateTimer = 1.0 + random.NextDouble(); }
                     if (distance < 70) jawTarget = 0.6 + 0.4 * Math.Max(0, Math.Sin(walkPhase * 0.7));
                 }
             }
@@ -233,7 +235,7 @@ namespace SlugcatLinux.Creatures
             {
                 Mode = State.Walk;
                 stateTimer = 2.0 + random.NextDouble() * 5.0;
-                if (random.NextDouble() < 0.4) Direction = -Direction;
+                if (turnCooldown <= 0 && random.NextDouble() < 0.4) TurnAround();
             }
             if (Mode == State.Idle && random.NextDouble() < 0.004) jawTarget = 1.0; // the occasional yawn/hiss
             JawOpen += (jawTarget - JawOpen) * 0.3;
@@ -306,14 +308,24 @@ namespace SlugcatLinux.Creatures
             floor = null;
         }
 
+        private double turnCooldown;
+
         private void TurnAround()
         {
+            // Walk out of the turn so the body swings around behind the head instead of the
+            // head flipping over a body that still points the old way.
             Direction = -Direction;
-            Mode = State.Idle;
-            stateTimer = 0.3 + random.NextDouble() * 0.7;
+            turnCooldown = 1.5;
+            Mode = State.Walk;
+            stateTimer = 0.8 + random.NextDouble() * 0.8;
         }
 
         // Neck, torso, hips and tail follow the head at fixed distances and rest on the floor.
+        // 1 along the spine; the tail leaves the hips at standing height and reaches the floor
+        // over its first few segments.
+        private static double TailLift(int i)
+            => i < SpineCount ? 1.0 : Math.Max(0.0, 1.0 - (i - SpineCount + 1) / 5.0);
+
         private void FollowChain(DesktopCollisionWorld world)
         {
             for (int i = 1; i < PointCount; i++)
@@ -321,16 +333,33 @@ namespace SlugcatLinux.Creatures
                 Vec2 p = Points[i];
                 bool tail = i >= SpineCount;
                 // A little sag pulls the chain down; while falling the tail streams behind.
-                p += new Vec2(0, Mode == State.Fall ? 0.4 : (tail ? 1.2 : 0.8));
-                // During a turn the body should swing around, not fold onto itself.
+                p += new Vec2(0, Mode == State.Fall ? 0.4 : (tail ? 1.2 : 0.3));
+                // During a turn the body should swing around, not fold onto itself: pull each
+                // point towards the straight continuation of the two points ahead of it (or,
+                // for the neck, towards straight behind the head).
+                Vec2 back = i >= 2 ? Points[i - 1] - Points[i - 2] : new Vec2(-Direction, 0);
+                if (back.Length > 0.0001)
+                {
+                    Vec2 ahead = back / back.Length;
+                    Vec2 straight = Points[i - 1] + ahead * segmentLength[i];
+                    // The sharper the joint is folded back, the harder it is unfolded, or the
+                    // distance constraint below would snap it back to the folded side.
+                    Vec2 current = p - Points[i - 1];
+                    double cos = current.Length > 0.0001 ? (current.X * ahead.X + current.Y * ahead.Y) / current.Length : 1.0;
+                    double pull = (i == 1 ? 0.35 : 0.2) + 0.6 * Math.Max(0.0, -cos);
+                    p = Vec2.Lerp(p, straight, pull);
+                }
                 Vec2 toParent = Points[i - 1] - p;
                 double length = toParent.Length;
                 if (length > 0.0001) p = Points[i - 1] - toParent / length * segmentLength[i];
                 if (Mode != State.Fall)
                 {
                     double top = FloorTopNear(world, p, i);
-                    double rest = tail ? top - Radii[i] : top - Radii[i] - LegLength * StanceHeight;
-                    if (p.Y > rest) p = new Vec2(p.X, tail ? rest : p.Y + (rest - p.Y) * 0.6);
+                    // The spine is held level at standing height; the tail leaves the hips at
+                    // that height and only reaches the floor towards its tip.
+                    double rest = top - Radii[i] - LegLength * StanceHeight * TailLift(i);
+                    // Below rest: stand up at once; above it (after a turn or a step up): settle.
+                    p = new Vec2(p.X, p.Y > rest ? rest : p.Y + (rest - p.Y) * 0.35);
                 }
                 Points[i] = p;
             }
