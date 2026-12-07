@@ -63,6 +63,7 @@ namespace SlugcatLinux
         private double lastLizardTime;
         // --edges-debug: draw the detected floors.
         private SlugcatLinux.Terrain.WindowEdgeTerrain debugEdges;
+        private SlugcatLinux.Terrain.WindowEdgeTerrain edgeTerrain;
         private List<Rectangle> debugFloors = new List<Rectangle>();
         private double nextDebugFloors;
 
@@ -101,6 +102,7 @@ namespace SlugcatLinux
                     Console.WriteLine(edgeTerrain != null ? "Edge terrain: on (floors inside windows)."
                         : "Edge terrain: unavailable (needs Hyprland window export).");
                 if (edgeTerrain != null) DesktopCollisionWorld.InnerFloorProvider = edgeTerrain.FloorsFor;
+                runner.edgeTerrain = edgeTerrain;
                 if (edgesDebug) runner.debugEdges = edgeTerrain;
                 try
                 {
@@ -164,6 +166,13 @@ namespace SlugcatLinux
                 nextTick = Math.Max(nextTick + tick, now);
 
                 if (events != null) TrackWindows(now);
+                if (edgeTerrain != null)
+                {
+                    // Inner floors carry bits above the window id; re-check that window often.
+                    long support = loop.Slugcat.PrimarySupportingSurfaceId;
+                    long window = DesktopCollisionWorld.WindowIdOf(support);
+                    edgeTerrain.PriorityWindow = support != window ? window : 0;
+                }
                 if (debugEdges != null && now >= nextDebugFloors)
                 {
                     debugFloors = debugEdges.AllFloors();

@@ -16,10 +16,12 @@ namespace SlugcatLinux.Terrain
     /// </summary>
     internal sealed class WindowEdgeTerrain : IDisposable
     {
-        private const double PeriodSeconds = 1.0;
+        private const double PeriodSeconds = 1.0;          // every visible window
+        private const double PriorityPeriodSeconds = 0.25; // the window the slugcat stands in
         private const double VisibleTimeoutSeconds = 2.0; // forget windows the world stopped asking about
         private const int ConfirmHits = 2;                // captures a line must persist through
-        private const int DropMisses = 2;                 // captures a line may be missing before it goes
+        // A line goes as soon as a changed capture no longer shows it: standing on air for a
+        // second after content scrolls away looks worse than an occasional early fall.
         private const int MatchDistance = 3;              // device px
         private const double MatchOverlap = 0.7;
         private const int MinFloorLogicalWidth = 60;
@@ -46,6 +48,7 @@ namespace SlugcatLinux.Terrain
         private readonly Thread worker;
         private readonly bool showStats;
         private volatile bool stopRequested;
+        private long priorityWindow;
 
         // Stats for --stats.
         private long captures, detections, workTicks;
@@ -93,18 +96,37 @@ namespace SlugcatLinux.Terrain
             return floors;
         }
 
+        /// <summary>
+        /// The window whose inner floor the slugcat stands on (0 for none). It is captured more
+        /// often so a floor that scrolls away drops the slugcat quickly.
+        /// </summary>
+        internal long PriorityWindow
+        {
+            get { return Interlocked.Read(ref priorityWindow); }
+            set { Interlocked.Exchange(ref priorityWindow, value); }
+        }
+
         private void Run()
         {
             WindowCapture capture = null;
             WindowCapture.Frame frame = new WindowCapture.Frame();
+            double nextFull = 0;
             try
             {
                 while (!stopRequested)
                 {
                     double started = clock.Elapsed.TotalSeconds;
                     if (capture == null) capture = WindowCapture.Open();
-                    if (capture != null) CaptureAll(capture, frame, started);
-                    double wait = PeriodSeconds - (clock.Elapsed.TotalSeconds - started);
+                    if (capture != null)
+                    {
+                        if (started >= nextFull)
+                        {
+                            nextFull = started + PeriodSeconds;
+                            CaptureAll(capture, frame, started);
+                        }
+                        else CapturePriority(capture, frame);
+                    }
+                    double wait = PriorityPeriodSeconds - (clock.Elapsed.TotalSeconds - started);
                     if (wait > 0) Thread.Sleep(TimeSpan.FromSeconds(wait));
                 }
             }
@@ -116,6 +138,20 @@ namespace SlugcatLinux.Terrain
             {
                 if (capture != null) capture.Dispose();
             }
+        }
+
+        private void CapturePriority(WindowCapture capture, WindowCapture.Frame frame)
+        {
+            long id = PriorityWindow;
+            Rectangle bounds;
+            if (id == 0 || !visible.TryGetValue(id, out bounds) || bounds.Width <= 0) return;
+            long t0 = Stopwatch.GetTimestamp();
+            if (capture.TryCapture(new IntPtr(id), frame))
+            {
+                captures++;
+                Update(id, bounds, frame);
+            }
+            workTicks += Stopwatch.GetTimestamp() - t0;
         }
 
         private void CaptureAll(WindowCapture capture, WindowCapture.Frame frame, double now)
@@ -234,7 +270,7 @@ namespace SlugcatLinux.Terrain
                 }
                 else t.Misses++;
             }
-            state.Tracked.RemoveAll(t => t.Misses >= DropMisses);
+            state.Tracked.RemoveAll(t => t.Misses > 0);
             for (int i = 0; i < found.Count; i++)
                 if (!used[i]) state.Tracked.Add(new Tracked { Line = found[i], Hits = 1 });
         }
