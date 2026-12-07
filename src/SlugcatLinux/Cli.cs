@@ -17,7 +17,7 @@ namespace SlugcatLinux
         {
             string still = null, slugcatName = "white", gamePath = null;
             bool terrain = false, stats = false;
-            double fps = 60.0;
+            double fps = 30.0;
             double seconds = 3.0;
             for (int i = 0; i < args.Length; i++)
             {
@@ -31,7 +31,7 @@ namespace SlugcatLinux
                     case "--fps": fps = Math.Clamp(double.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture), 10.0, 240.0); break;
                     case "--stats": stats = true; break;
                     default:
-                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--terrain] [--fps 60] [--stats] [--render-still out.png [--seconds 3]]");
+                        Console.Error.WriteLine("usage: slugcat-linux [--slugcat white|yellow|red|...] [--game <Rain World dir>] [--terrain] [--fps 30] [--stats] [--render-still out.png [--seconds 3]]");
                         return 2;
                 }
             }
