@@ -152,6 +152,7 @@ namespace SlugcatLinux
                 loop.Advance(IntPtr.Zero);
                 if (lizard != null)
                 {
+                    lizard.ApplyMovingSurfaceDelta(loop.World);
                     lizard.Advance(Math.Min(0.25, now - lastLizardTime), loop.World, loop.Slugcat.Center);
                     lastLizardTime = now;
                 }

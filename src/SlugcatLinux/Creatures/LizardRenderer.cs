@@ -10,8 +10,9 @@ namespace SlugcatLinux.Creatures
 {
     /// <summary>
     /// Draws a <see cref="Lizard"/> with the game's own sprites from the user's install
-    /// (LizardHead/Jaw/Eyes/Arm), plus a filled tube for the body and tail. Everything is drawn
-    /// in desktop pixels relative to <c>origin</c> (the output's top-left), like the slugcat.
+    /// (LizardHead/Jaw/UpperTeeth/Eyes, LizardArm), plus a filled tube for the body and tail.
+    /// Everything is drawn in desktop pixels relative to <c>origin</c> (the output's top-left),
+    /// like the slugcat.
     /// </summary>
     internal sealed class LizardRenderer : IDisposable
     {
@@ -28,7 +29,7 @@ namespace SlugcatLinux.Creatures
         internal void Render(System.Drawing.Graphics g, Lizard lizard, Point origin)
         {
             double alpha = lizard.Alpha;
-            double scale = SimulationConstants.DesktopWorldScale * lizard.Breed.SizeScale;
+            double scale = SimulationConstants.DesktopWorldScale * lizard.SizeScale;
             int dir = lizard.Direction;
             Color body = lizard.Breed.Body;
             Color farBody = Shade(body, 0.55);
@@ -59,7 +60,7 @@ namespace SlugcatLinux.Creatures
         }
 
         private Vec2 PointAt(Lizard lizard, int i, Point origin, double alpha)
-            => ToLocal(Vec2.Lerp(lizard.PreviousPoints[i], lizard.Points[i], alpha), origin);
+            => ToLocal(lizard.PointAt(i, alpha), origin);
 
         // Smooth tube through neck..tail tip, radius from the chain, rounded at the tail tip.
         private void DrawBody(System.Drawing.Graphics g, Lizard lizard, Point origin, double alpha, Color color)
@@ -115,7 +116,7 @@ namespace SlugcatLinux.Creatures
             double scale, Color tint)
         {
             Vec2 shoulder = PointAt(lizard, foot.Anchor, origin, alpha);
-            Vec2 hand = ToLocal(Vec2.Lerp(foot.PreviousPosition, foot.Position, alpha), origin);
+            Vec2 hand = ToLocal(lizard.FootAt(FeetIndex(lizard, foot), alpha), origin);
             Vec2 span = hand - shoulder;
             double distance = span.Length;
             if (distance < 0.5) return;
@@ -131,10 +132,17 @@ namespace SlugcatLinux.Creatures
             }
             if (best == null || bestReach <= 0) return;
             double angle = Math.Atan2(span.Y, span.X) * 180.0 / Math.PI + 180.0;
-            double stretch = MathUtil.Clamp(distance / bestReach, 0.8, 1.25);
+            double stretch = MathUtil.Clamp(distance / bestReach, 0.75, 1.4);
             // The joint bends towards the facing direction.
             double bend = lizard.Direction > 0 ? 1 : -1;
             DrawElement(g, best, shoulder, angle, scale * stretch, scale * bend, 0.5, 0.5, tint);
+        }
+
+        private static int FeetIndex(Lizard lizard, Lizard.Foot foot)
+        {
+            for (int i = 0; i < lizard.Feet.Length; i++)
+                if (ReferenceEquals(lizard.Feet[i], foot)) return i;
+            return 0;
         }
 
         private void DrawHead(System.Drawing.Graphics g, Lizard lizard, Point origin, double alpha, double scale, int dir)
@@ -145,13 +153,18 @@ namespace SlugcatLinux.Creatures
             Vec2 along = head - neck;
             if (along.Length < 0.001) along = new Vec2(dir, 0);
             along /= along.Length;
-            // Only aim at things in front; something behind is handled by turning around.
-            if (look.Length > 0.001 && look.X * dir > 0) along = along * 0.75 + look / look.Length * 0.25;
-            // Keep the head roughly level: a lizard on the ground tilts its head a little toward
-            // what it looks at, it does not point it at the sky.
-            const double maxPitch = 25.0 * Math.PI / 180.0;
-            double pitch = MathUtil.Clamp(Math.Atan2(along.Y, Math.Abs(along.X)), -maxPitch, maxPitch);
-            along = new Vec2(dir * Math.Cos(pitch), Math.Sin(pitch));
+            bool climbing = lizard.Mode == Lizard.State.Climb;
+            if (!climbing)
+            {
+                // Only aim at things in front; something behind is handled by turning around.
+                if (look.Length > 0.001 && look.X * dir > 0) along = along * 0.75 + look / look.Length * 0.25;
+                // Keep the head roughly level: a lizard on the ground tilts its head a little toward
+                // what it looks at, it does not point it at the sky.
+                const double maxPitch = 25.0 * Math.PI / 180.0;
+                double pitch = MathUtil.Clamp(Math.Atan2(along.Y, Math.Abs(along.X)), -maxPitch, maxPitch);
+                along = new Vec2(dir * Math.Cos(pitch), Math.Sin(pitch));
+            }
+            // Climbing: the spine runs up the wall, so the head points up the way it climbs.
             double heading = Math.Atan2(along.X, -along.Y) * 180.0 / Math.PI; // sprites point up: the rounded top is the snout
             double jaw = lizard.PreviousJawOpen + (lizard.JawOpen - lizard.PreviousJawOpen) * alpha;
             int type = lizard.Breed.HeadGraphic;
